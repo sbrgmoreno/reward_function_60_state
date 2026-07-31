@@ -13,7 +13,7 @@ clear functions;
 rehash;
 %% 0) Cargar agente entrenado
 % ---- CAMBIAR ESTA RUTA al agente que quieras evaluar ----
-agentFile = "C:\trainedAgentsProtesisNew\00_oldy\_\26-06-21 11 32 33\Agent5000.mat";
+agentFile = "C:\trainedAgentsProtesisNew\00_oldy\_\26-07-21 08 47 47\Agent5000.mat";
 % ---------------------------------------------------------
 fprintf("Cargando agente: %s\n", agentFile);
 loadedData = load(agentFile);
