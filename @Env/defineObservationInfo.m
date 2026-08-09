@@ -1,4 +1,118 @@
 
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%% State 60
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function obsInfo = defineObservationInfo()
+% defineObservationInfo
+%
+% State60:
+%   40 EMG
+%   4 q
+%   4 q_ref_pred
+%   4 err_pred
+%   4 dq
+%   4 a_prev
+%
+% Total: 60 observaciones.
+
+    hardware = definitions();
+
+    numEMGFeatures = configurables("numEMGFeatures");
+    numMotors = hardware.numMotors;
+    configuredStateLength = configurables("stateLength");
+
+    stateLength = numEMGFeatures + 5*numMotors;
+
+    assert(numEMGFeatures == 40, ...
+        'Se esperaban 40 caracteristicas EMG, pero se encontraron %d.', ...
+        numEMGFeatures);
+
+    assert(numMotors == 4, ...
+        'Se esperaban 4 motores, pero se encontraron %d.', ...
+        numMotors);
+
+    assert(configuredStateLength == stateLength, ...
+        ['stateLength configurado (%d) no coincide con ' ...
+         'stateLength calculado (%d).'], ...
+        configuredStateLength, stateLength);
+
+    assert(stateLength == 60, ...
+        'State60 debe contener 60 elementos, pero contiene %d.', ...
+        stateLength);
+
+    %% Rangos
+
+    emgLower = -inf * ones(numEMGFeatures,1);
+    emgUpper =  inf * ones(numEMGFeatures,1);
+
+    qLower = zeros(numMotors,1);
+    qUpper = ones(numMotors,1);
+
+    qRefLower = zeros(numMotors,1);
+    qRefUpper = ones(numMotors,1);
+
+    errLower = -ones(numMotors,1);
+    errUpper =  ones(numMotors,1);
+
+    dqLower = -ones(numMotors,1);
+    dqUpper =  ones(numMotors,1);
+
+    actionLower = -ones(numMotors,1);
+    actionUpper =  ones(numMotors,1);
+
+    %% Observation specification
+
+    obsInfo = rlNumericSpec([stateLength 1]);
+
+    obsInfo.LowerLimit = [ ...
+        emgLower; ...
+        qLower; ...
+        qRefLower; ...
+        errLower; ...
+        dqLower; ...
+        actionLower];
+
+    obsInfo.UpperLimit = [ ...
+        emgUpper; ...
+        qUpper; ...
+        qRefUpper; ...
+        errUpper; ...
+        dqUpper; ...
+        actionUpper];
+
+    %% Name and description
+
+    obsInfo.Name = 'prosthesis_state_60';
+
+    % Texto fijo: no utiliza sprintf.
+    obsInfo.Description = ...
+        'State60: 40 EMG + 4 q + 4 q_ref_pred + 4 err_pred + 4 dq + 4 a_prev';
+
+    %% Verification
+
+    assert(isequal(obsInfo.Dimension, [60 1]), ...
+        'ObservationInfo no tiene dimension [60 1].');
+
+    assert(numel(obsInfo.LowerLimit) == 60, ...
+        'LowerLimit no contiene 60 elementos.');
+
+    assert(numel(obsInfo.UpperLimit) == 60, ...
+        'UpperLimit no contiene 60 elementos.');
+
+    fprintf('\n============================================\n');
+    fprintf(' OBSERVATION INFO - STATE60\n');
+    fprintf('============================================\n');
+    fprintf('Dimension: 60 x 1\n');
+    fprintf('EMG:       40\n');
+    fprintf('q:          4\n');
+    fprintf('q_ref:      4\n');
+    fprintf('err:        4\n');
+    fprintf('dq:         4\n');
+    fprintf('a_prev:     4\n');
+    fprintf('============================================\n');
+
+end
+
+
 % %%%%%%%%%%%% 88 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % function obsInfo = defineObservationInfo()
 % % Observation with short history:
@@ -261,61 +375,61 @@
 
 
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% 52 INPUT %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-function obsInfo = defineObservationInfo()
-% defineObservationInfo() returns the limits and dimension of the
-% observation of the environment.
-% The observation is defined as the concatenation of:
-%   - EMG features
-%   - current prosthesis state q
-%   - tracking error err = q_ref - q
-%   - delta state dq = q_t - q_(t-1)
-
-%% aux vars
-params = configurables();
-hardware = definitions();
-
-numEMGFeatures = configurables("numEMGFeatures");
-numMotors = hardware.numMotors;
-stateLength = configurables("stateLength");
-
-% Ranges
-EMGFeaturesMin = -inf;
-EMGFeaturesMax = inf;
-
-% q normalized
-qMin = 0;
-qMax = 1;
-
-% err = q_ref - q, assuming both normalized in [0,1]
-errMin = -1;
-errMax = 1;
-
-% dq = q_t - q_(t-1), with q in [0,1]
-dqMin = -1;
-dqMax = 1;
-
-%% creating observation space
-obsInfo = rlNumericSpec([stateLength 1]); % col-wise
-
-%% limits
-obsInfo.LowerLimit = [ ...
-    EMGFeaturesMin * ones(numEMGFeatures, 1); ...
-    qMin   * ones(numMotors, 1); ...
-    errMin * ones(numMotors, 1); ...
-    dqMin  * ones(numMotors, 1)];
-
-obsInfo.UpperLimit = [ ...
-    EMGFeaturesMax * ones(numEMGFeatures, 1); ...
-    qMax   * ones(numMotors, 1); ...
-    errMax * ones(numMotors, 1); ...
-    dqMax  * ones(numMotors, 1)];
-
-obsInfo.Name = 'prosthesis_state';
-obsInfo.Description = sprintf( ...
-    'State defined with %d EMG features, %d encoder states, %d tracking errors, and %d dq values', ...
-    numEMGFeatures, numMotors, numMotors, numMotors);
-end
+% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%% 52 INPUT %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% function obsInfo = defineObservationInfo()
+% % defineObservationInfo() returns the limits and dimension of the
+% % observation of the environment.
+% % The observation is defined as the concatenation of:
+% %   - EMG features
+% %   - current prosthesis state q
+% %   - tracking error err = q_ref - q
+% %   - delta state dq = q_t - q_(t-1)
+% 
+% %% aux vars
+% params = configurables();
+% hardware = definitions();
+% 
+% numEMGFeatures = configurables("numEMGFeatures");
+% numMotors = hardware.numMotors;
+% stateLength = configurables("stateLength");
+% 
+% % Ranges
+% EMGFeaturesMin = -inf;
+% EMGFeaturesMax = inf;
+% 
+% % q normalized
+% qMin = 0;
+% qMax = 1;
+% 
+% % err = q_ref - q, assuming both normalized in [0,1]
+% errMin = -1;
+% errMax = 1;
+% 
+% % dq = q_t - q_(t-1), with q in [0,1]
+% dqMin = -1;
+% dqMax = 1;
+% 
+% %% creating observation space
+% obsInfo = rlNumericSpec([stateLength 1]); % col-wise
+% 
+% %% limits
+% obsInfo.LowerLimit = [ ...
+%     EMGFeaturesMin * ones(numEMGFeatures, 1); ...
+%     qMin   * ones(numMotors, 1); ...
+%     errMin * ones(numMotors, 1); ...
+%     dqMin  * ones(numMotors, 1)];
+% 
+% obsInfo.UpperLimit = [ ...
+%     EMGFeaturesMax * ones(numEMGFeatures, 1); ...
+%     qMax   * ones(numMotors, 1); ...
+%     errMax * ones(numMotors, 1); ...
+%     dqMax  * ones(numMotors, 1)];
+% 
+% obsInfo.Name = 'prosthesis_state';
+% obsInfo.Description = sprintf( ...
+%     'State defined with %d EMG features, %d encoder states, %d tracking errors, and %d dq values', ...
+%     numEMGFeatures, numMotors, numMotors, numMotors);
+% end
 
 %-----------------------------------------------------------------------------------------------
 % function obsInfo = defineObservationInfo()

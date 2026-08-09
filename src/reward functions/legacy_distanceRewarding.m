@@ -8903,236 +8903,21 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
 %     info.isClipped = isClipped;
 % end
 
-% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% %%%%%%%%%%%%%%%%%%%%%%%%%% REWARD 2.6.6 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% %%%%%%%%%%%%%%%%%%%%%%%%% Modificacion a 2.6.5, estado 60 con a_PrefQ %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% %function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
-% % Reward v2.6.6-State60-aPrevQ-AntiFreeze
-% %
-% % Objetivo:
-% %   - Mantener la estabilidad observada con State60 + a_prevQ.
-% %   - Reducir dead-zone e inmovilidad excesiva.
-% %   - Castigar más fuerte no moverse cuando está lejos.
-% %   - Mantener recompensa por progreso y cercanía.
-% %   - Evitar volver al comportamiento de movimiento caótico de v2.6.4.
-% %
-% % Recomendada para:
-% %   State60 = 40 EMG + 4 q + 4 q_ref_pred + 4 err + 4 dq + 4 a_prevQ
-% 
-%     q     = this.adjustEnc(end,:);
-%     q_ref = this.flexConverted(end,:);
-% 
-%     e = q - q_ref;
-%     absErr = abs(e);
-% 
-%     currErrNorm = norm(e);
-%     meanAbsErr  = mean(absErr);
-% 
-%     %% Error anterior
-%     if this.c <= 1 || isempty(this.errNormLog) || isnan(this.errNormLog(max(1,this.c-1)))
-%         prevErrNorm = currErrNorm;
-%     else
-%         prevErrNorm = this.errNormLog(this.c-1);
-%     end
-% 
-%     dErr = prevErrNorm - currErrNorm;
-%     improved = dErr > 0;
-% 
-%     %% Movimiento real
-%     if this.c <= 1 || isempty(this.qLog) || any(isnan(this.qLog(max(1,this.c-1),:)))
-%         dq = zeros(1,4);
-%     else
-%         prevQ = this.qLog(this.c-1,:);
-%         dq = q - prevQ;
-%     end
-% 
-%     movement = norm(dq);
-%     usefulMove = movement > 0.01;
-% 
-%     %% Dirección
-%     desiredDir = sign(q_ref - q);
-%     actualDir  = sign(dq);
-% 
-%     agreementVec = (desiredDir == actualDir) & (actualDir ~= 0);
-%     wrongVec     = (desiredDir ~= actualDir) & (actualDir ~= 0);
-% 
-%     agreement = mean(double(agreementVec));
-%     wrongDirection = mean(double(wrongVec));
-% 
-%     %% Cercanía
-%     nearThrMean    = 0.30;
-%     successThrMean = 0.20;
-%     tightThrMean   = 0.12;
-% 
-%     nearBonus    = double(meanAbsErr < nearThrMean);
-%     successBonus = double(meanAbsErr < successThrMean);
-%     tightBonus   = double(meanAbsErr < tightThrMean);
-% 
-%     %% Permanencia
-%     if this.c <= 1 || isempty(this.meanDistLog) || isnan(this.meanDistLog(max(1,this.c-1)))
-%         prevMeanAbsErr = meanAbsErr;
-%     else
-%         prevMeanAbsErr = this.meanDistLog(this.c-1);
-%     end
-% 
-%     prevWasNear    = prevMeanAbsErr < nearThrMean;
-%     prevWasSuccess = prevMeanAbsErr < successThrMean;
-% 
-%     isNear    = meanAbsErr < nearThrMean;
-%     isSuccess = meanAbsErr < successThrMean;
-% 
-%     stayedNear    = prevWasNear && isNear;
-%     stayedSuccess = prevWasSuccess && isSuccess;
-% 
-%     leftNear    = prevWasNear && ~isNear;
-%     leftSuccess = prevWasSuccess && ~isSuccess;
-% 
-%     %% Penalizaciones auxiliares
-%     effort = mean(abs(action));
-% 
-%     if this.c <= 2 || isempty(this.dqLog) || any(isnan(this.dqLog(max(1,this.c-1),:)))
-%         oscPenalty = 0;
-%     else
-%         prevDQ = this.dqLog(this.c-1,:);
-%         oscPenalty = mean(abs(dq - prevDQ));
-%     end
-% 
-%     deadZone = movement < 1e-4;
-% 
-%     notSuccessful = meanAbsErr > successThrMean;
-%     farFromTarget = meanAbsErr > 0.35;
-% 
-%     zeroAction = all(action == 0);
-% 
-%     %% Reward v2.6.6-State60-aPrevQ-AntiFreeze
-% 
-%     rProgress = ...
-%         + 3.5 * max(dErr,0) * double(usefulMove) ...
-%         - 2.5 * max(-dErr,0) * double(usefulMove);
-% 
-%     rDistance = -1.20 * meanAbsErr;
-% 
-%     rAgreement = +0.45 * agreement;
-%     rWrongDirection = -0.65 * wrongDirection;
-% 
-%     rNear    = +0.30 * nearBonus;
-%     rSuccess = +0.50 * successBonus;
-%     rTight   = +0.80 * tightBonus;
-% 
-%     rStayNear    = +0.30 * double(stayedNear);
-%     rStaySuccess = +0.45 * double(stayedSuccess);
-% 
-%     rLeaveNear    = -1.20 * double(leftNear);
-%     rLeaveSuccess = -1.50 * double(leftSuccess);
-% 
-%     % Aumentado respecto a v2.6.5
-%     rNoMoveFar = -0.75 * double(~usefulMove && farFromTarget);
-% 
-%     rEffort = -0.08 * effort;
-%     rOscillation = -0.20 * oscPenalty;
-% 
-%     % Aumentado respecto a v2.6.5
-%     rDeadZone = -0.60 * double(deadZone && farFromTarget);
-% 
-%     % Se mantiene moderado para no volver a movimiento caótico
-%     rUsefulImprovement = +0.12 * double(usefulMove && improved);
-% 
-%     % Castigo suave si el agente elige acción cero antes del éxito
-%     rZeroActionNotSuccess = -0.08 * double(zeroAction && notSuccessful);
-% 
-%     rewardRaw = ...
-%         rProgress + ...
-%         rDistance + ...
-%         rAgreement + ...
-%         rWrongDirection + ...
-%         rNear + ...
-%         rSuccess + ...
-%         rTight + ...
-%         rStayNear + ...
-%         rStaySuccess + ...
-%         rLeaveNear + ...
-%         rLeaveSuccess + ...
-%         rNoMoveFar + ...
-%         rEffort + ...
-%         rOscillation + ...
-%         rDeadZone + ...
-%         rUsefulImprovement + ...
-%         rZeroActionNotSuccess;
-% 
-%     reward = max(min(rewardRaw, 2.5), -2.5);
-%     isClipped = abs(rewardRaw) > 2.5;
-% 
-%     rewardVector = ...
-%         + 0.35 * double(agreementVec) ...
-%         - 0.45 * double(wrongVec) ...
-%         - 0.35 * absErr ...
-%         - 0.02 * abs(action);
-% 
-%     %% Info
-%     info.dErr = dErr;
-%     info.currErrNorm = currErrNorm;
-%     info.meanAbsErr = meanAbsErr;
-%     info.prevMeanAbsErr = prevMeanAbsErr;
-% 
-%     info.movement = movement;
-%     info.usefulMove = usefulMove;
-%     info.improved = improved;
-% 
-%     info.agreement = agreement;
-%     info.wrongDirection = wrongDirection;
-%     info.deadZone = deadZone;
-% 
-%     info.nearBonus = nearBonus;
-%     info.successBonus = successBonus;
-%     info.tightBonus = tightBonus;
-% 
-%     info.stayedNear = stayedNear;
-%     info.stayedSuccess = stayedSuccess;
-%     info.leftNear = leftNear;
-%     info.leftSuccess = leftSuccess;
-% 
-%     info.zeroAction = zeroAction;
-%     info.notSuccessful = notSuccessful;
-%     info.farFromTarget = farFromTarget;
-% 
-%     info.rProgress = rProgress;
-%     info.rDistance = rDistance;
-%     info.rAgreement = rAgreement;
-%     info.rWrongDirection = rWrongDirection;
-%     info.rNear = rNear;
-%     info.rSuccess = rSuccess;
-%     info.rTight = rTight;
-%     info.rStayNear = rStayNear;
-%     info.rStaySuccess = rStaySuccess;
-%     info.rLeaveNear = rLeaveNear;
-%     info.rLeaveSuccess = rLeaveSuccess;
-%     info.rNoMoveFar = rNoMoveFar;
-%     info.rEffort = rEffort;
-%     info.rOscillation = rOscillation;
-%     info.rDeadZone = rDeadZone;
-%     info.rUsefulImprovement = rUsefulImprovement;
-%     info.rZeroActionNotSuccess = rZeroActionNotSuccess;
-% 
-%     info.rewardRaw = rewardRaw;
-%     info.rewardClipped = reward;
-%     info.isClipped = isClipped;
-% end
-
-
-
-% % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% % %%%%%%%%%%%%%%%%%%%%%%% reward stay 2.6.2 lower bonus %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% % %%%%%%%%%%%%%%%%%%%%%%%% state 56 la mejor reward %%%%%%%%%%%%%%%%%%%%%%
-% %function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
-% Reward !!!! v2.6.3 !!!!: acercarse + quedarse cerca, con bonus más moderados.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%% REWARD 2.6.6 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%% Modificacion a 2.6.5, estado 60 con a_PrefQ %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
+% Reward v2.6.6-State60-aPrevQ-AntiFreeze
 %
 % Objetivo:
-%   - Mantener la tendencia positiva observada en 3000 episodios.
-%   - Reducir clipping.
-%   - Reducir colapso hacia dead-zone / pocas acciones.
+%   - Mantener la estabilidad observada con State60 + a_prevQ.
+%   - Reducir dead-zone e inmovilidad excesiva.
+%   - Castigar más fuerte no moverse cuando está lejos.
+%   - Mantener recompensa por progreso y cercanía.
+%   - Evitar volver al comportamiento de movimiento caótico de v2.6.4.
 %
-% Usa q_ref_pred porque step.m hace:
-%   this.flexConverted = q_ref_pred
+% Recomendada para:
+%   State60 = 40 EMG + 4 q + 4 q_ref_pred + 4 err + 4 dq + 4 a_prevQ
 
     q     = this.adjustEnc(end,:);
     q_ref = this.flexConverted(end,:);
@@ -9174,7 +8959,7 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
     agreement = mean(double(agreementVec));
     wrongDirection = mean(double(wrongVec));
 
-    %% Cercanía usando meanAbsErr
+    %% Cercanía
     nearThrMean    = 0.30;
     successThrMean = 0.20;
     tightThrMean   = 0.12;
@@ -9202,7 +8987,7 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
     leftNear    = prevWasNear && ~isNear;
     leftSuccess = prevWasSuccess && ~isSuccess;
 
-    %% Penalizaciones
+    %% Penalizaciones auxiliares
     effort = mean(abs(action));
 
     if this.c <= 2 || isempty(this.dqLog) || any(isnan(this.dqLog(max(1,this.c-1),:)))
@@ -9213,40 +8998,47 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
     end
 
     deadZone = movement < 1e-4;
+
+    notSuccessful = meanAbsErr > successThrMean;
     farFromTarget = meanAbsErr > 0.35;
 
-    %% Reward v2.6.3
+    zeroAction = all(action == 0);
+
+    %% Reward v2.6.6-State60-aPrevQ-AntiFreeze
 
     rProgress = ...
         + 3.5 * max(dErr,0) * double(usefulMove) ...
         - 2.5 * max(-dErr,0) * double(usefulMove);
 
-    rDistance = -0.80 * meanAbsErr;
+    rDistance = -1.20 * meanAbsErr;
 
     rAgreement = +0.45 * agreement;
     rWrongDirection = -0.65 * wrongDirection;
 
-    % Bonus reducidos respecto a v2.6.2
     rNear    = +0.30 * nearBonus;
     rSuccess = +0.50 * successBonus;
     rTight   = +0.80 * tightBonus;
 
-    % Permanencia reducida
     rStayNear    = +0.30 * double(stayedNear);
     rStaySuccess = +0.45 * double(stayedSuccess);
 
-    % Penalización por abandonar zona buena se mantiene
     rLeaveNear    = -1.20 * double(leftNear);
     rLeaveSuccess = -1.50 * double(leftSuccess);
 
-    rNoMoveFar = -0.35 * double(~usefulMove && farFromTarget);
+    % Aumentado respecto a v2.6.5
+    rNoMoveFar = -0.75 * double(~usefulMove && farFromTarget);
 
     rEffort = -0.08 * effort;
     rOscillation = -0.20 * oscPenalty;
 
-    % Aumentamos levemente castigo a dead-zone si está lejos,
-    % para evitar quedarse quieto demasiado pronto.
-    rDeadZone = -0.35 * double(deadZone && farFromTarget);
+    % Aumentado respecto a v2.6.5
+    rDeadZone = -0.60 * double(deadZone && farFromTarget);
+
+    % Se mantiene moderado para no volver a movimiento caótico
+    rUsefulImprovement = +0.12 * double(usefulMove && improved);
+
+    % Castigo suave si el agente elige acción cero antes del éxito
+    rZeroActionNotSuccess = -0.08 * double(zeroAction && notSuccessful);
 
     rewardRaw = ...
         rProgress + ...
@@ -9263,7 +9055,9 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
         rNoMoveFar + ...
         rEffort + ...
         rOscillation + ...
-        rDeadZone;
+        rDeadZone + ...
+        rUsefulImprovement + ...
+        rZeroActionNotSuccess;
 
     reward = max(min(rewardRaw, 2.5), -2.5);
     isClipped = abs(rewardRaw) > 2.5;
@@ -9274,6 +9068,7 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
         - 0.35 * absErr ...
         - 0.02 * abs(action);
 
+    %% Info
     info.dErr = dErr;
     info.currErrNorm = currErrNorm;
     info.meanAbsErr = meanAbsErr;
@@ -9296,6 +9091,10 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
     info.leftNear = leftNear;
     info.leftSuccess = leftSuccess;
 
+    info.zeroAction = zeroAction;
+    info.notSuccessful = notSuccessful;
+    info.farFromTarget = farFromTarget;
+
     info.rProgress = rProgress;
     info.rDistance = rDistance;
     info.rAgreement = rAgreement;
@@ -9311,6 +9110,8 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
     info.rEffort = rEffort;
     info.rOscillation = rOscillation;
     info.rDeadZone = rDeadZone;
+    info.rUsefulImprovement = rUsefulImprovement;
+    info.rZeroActionNotSuccess = rZeroActionNotSuccess;
 
     info.rewardRaw = rewardRaw;
     info.rewardClipped = reward;
@@ -9318,6 +9119,205 @@ function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
 end
 
 
+
+% % % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% % % %%%%%%%%%%%%%%%%%%%%%%% reward stay 2.6.2 lower bonus %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% % % %%%%%%%%%%%%%%%%%%%%%%%% state 56 la mejor reward %%%%%%%%%%%%%%%%%%%%%%
+% % %function [reward, rewardVector, info] = legacy_distanceRewarding(this, action)
+% % Reward !!!! v2.6.3 !!!!: acercarse + quedarse cerca, con bonus más moderados.
+% %
+% % Objetivo:
+% %   - Mantener la tendencia positiva observada en 3000 episodios.
+% %   - Reducir clipping.
+% %   - Reducir colapso hacia dead-zone / pocas acciones.
+% %
+% % Usa q_ref_pred porque step.m hace:
+% %   this.flexConverted = q_ref_pred
+% 
+%     q     = this.adjustEnc(end,:);
+%     q_ref = this.flexConverted(end,:);
+% 
+%     e = q - q_ref;
+%     absErr = abs(e);
+% 
+%     currErrNorm = norm(e);
+%     meanAbsErr  = mean(absErr);
+% 
+%     %% Error anterior
+%     if this.c <= 1 || isempty(this.errNormLog) || isnan(this.errNormLog(max(1,this.c-1)))
+%         prevErrNorm = currErrNorm;
+%     else
+%         prevErrNorm = this.errNormLog(this.c-1);
+%     end
+% 
+%     dErr = prevErrNorm - currErrNorm;
+%     improved = dErr > 0;
+% 
+%     %% Movimiento real
+%     if this.c <= 1 || isempty(this.qLog) || any(isnan(this.qLog(max(1,this.c-1),:)))
+%         dq = zeros(1,4);
+%     else
+%         prevQ = this.qLog(this.c-1,:);
+%         dq = q - prevQ;
+%     end
+% 
+%     movement = norm(dq);
+%     usefulMove = movement > 0.01;
+% 
+%     %% Dirección
+%     desiredDir = sign(q_ref - q);
+%     actualDir  = sign(dq);
+% 
+%     agreementVec = (desiredDir == actualDir) & (actualDir ~= 0);
+%     wrongVec     = (desiredDir ~= actualDir) & (actualDir ~= 0);
+% 
+%     agreement = mean(double(agreementVec));
+%     wrongDirection = mean(double(wrongVec));
+% 
+%     %% Cercanía usando meanAbsErr
+%     nearThrMean    = 0.30;
+%     successThrMean = 0.20;
+%     tightThrMean   = 0.12;
+% 
+%     nearBonus    = double(meanAbsErr < nearThrMean);
+%     successBonus = double(meanAbsErr < successThrMean);
+%     tightBonus   = double(meanAbsErr < tightThrMean);
+% 
+%     %% Permanencia
+%     if this.c <= 1 || isempty(this.meanDistLog) || isnan(this.meanDistLog(max(1,this.c-1)))
+%         prevMeanAbsErr = meanAbsErr;
+%     else
+%         prevMeanAbsErr = this.meanDistLog(this.c-1);
+%     end
+% 
+%     prevWasNear    = prevMeanAbsErr < nearThrMean;
+%     prevWasSuccess = prevMeanAbsErr < successThrMean;
+% 
+%     isNear    = meanAbsErr < nearThrMean;
+%     isSuccess = meanAbsErr < successThrMean;
+% 
+%     stayedNear    = prevWasNear && isNear;
+%     stayedSuccess = prevWasSuccess && isSuccess;
+% 
+%     leftNear    = prevWasNear && ~isNear;
+%     leftSuccess = prevWasSuccess && ~isSuccess;
+% 
+%     %% Penalizaciones
+%     effort = mean(abs(action));
+% 
+%     if this.c <= 2 || isempty(this.dqLog) || any(isnan(this.dqLog(max(1,this.c-1),:)))
+%         oscPenalty = 0;
+%     else
+%         prevDQ = this.dqLog(this.c-1,:);
+%         oscPenalty = mean(abs(dq - prevDQ));
+%     end
+% 
+%     deadZone = movement < 1e-4;
+%     farFromTarget = meanAbsErr > 0.35;
+% 
+%     %% Reward v2.6.3
+% 
+%     rProgress = ...
+%         + 3.5 * max(dErr,0) * double(usefulMove) ...
+%         - 2.5 * max(-dErr,0) * double(usefulMove);
+% 
+%     rDistance = -0.80 * meanAbsErr;
+% 
+%     rAgreement = +0.45 * agreement;
+%     rWrongDirection = -0.65 * wrongDirection;
+% 
+%     % Bonus reducidos respecto a v2.6.2
+%     rNear    = +0.30 * nearBonus;
+%     rSuccess = +0.50 * successBonus;
+%     rTight   = +0.80 * tightBonus;
+% 
+%     % Permanencia reducida
+%     rStayNear    = +0.30 * double(stayedNear);
+%     rStaySuccess = +0.45 * double(stayedSuccess);
+% 
+%     % Penalización por abandonar zona buena se mantiene
+%     rLeaveNear    = -1.20 * double(leftNear);
+%     rLeaveSuccess = -1.50 * double(leftSuccess);
+% 
+%     rNoMoveFar = -0.35 * double(~usefulMove && farFromTarget);
+% 
+%     rEffort = -0.08 * effort;
+%     rOscillation = -0.20 * oscPenalty;
+% 
+%     % Aumentamos levemente castigo a dead-zone si está lejos,
+%     % para evitar quedarse quieto demasiado pronto.
+%     rDeadZone = -0.35 * double(deadZone && farFromTarget);
+% 
+%     rewardRaw = ...
+%         rProgress + ...
+%         rDistance + ...
+%         rAgreement + ...
+%         rWrongDirection + ...
+%         rNear + ...
+%         rSuccess + ...
+%         rTight + ...
+%         rStayNear + ...
+%         rStaySuccess + ...
+%         rLeaveNear + ...
+%         rLeaveSuccess + ...
+%         rNoMoveFar + ...
+%         rEffort + ...
+%         rOscillation + ...
+%         rDeadZone;
+% 
+%     reward = max(min(rewardRaw, 2.5), -2.5);
+%     isClipped = abs(rewardRaw) > 2.5;
+% 
+%     rewardVector = ...
+%         + 0.35 * double(agreementVec) ...
+%         - 0.45 * double(wrongVec) ...
+%         - 0.35 * absErr ...
+%         - 0.02 * abs(action);
+% 
+%     info.dErr = dErr;
+%     info.currErrNorm = currErrNorm;
+%     info.meanAbsErr = meanAbsErr;
+%     info.prevMeanAbsErr = prevMeanAbsErr;
+% 
+%     info.movement = movement;
+%     info.usefulMove = usefulMove;
+%     info.improved = improved;
+% 
+%     info.agreement = agreement;
+%     info.wrongDirection = wrongDirection;
+%     info.deadZone = deadZone;
+% 
+%     info.nearBonus = nearBonus;
+%     info.successBonus = successBonus;
+%     info.tightBonus = tightBonus;
+% 
+%     info.stayedNear = stayedNear;
+%     info.stayedSuccess = stayedSuccess;
+%     info.leftNear = leftNear;
+%     info.leftSuccess = leftSuccess;
+% 
+%     info.rProgress = rProgress;
+%     info.rDistance = rDistance;
+%     info.rAgreement = rAgreement;
+%     info.rWrongDirection = rWrongDirection;
+%     info.rNear = rNear;
+%     info.rSuccess = rSuccess;
+%     info.rTight = rTight;
+%     info.rStayNear = rStayNear;
+%     info.rStaySuccess = rStaySuccess;
+%     info.rLeaveNear = rLeaveNear;
+%     info.rLeaveSuccess = rLeaveSuccess;
+%     info.rNoMoveFar = rNoMoveFar;
+%     info.rEffort = rEffort;
+%     info.rOscillation = rOscillation;
+%     info.rDeadZone = rDeadZone;
+% 
+%     info.rewardRaw = rewardRaw;
+%     info.rewardClipped = reward;
+%     info.isClipped = isClipped;
+% end
+% 
+% 
 
 
 

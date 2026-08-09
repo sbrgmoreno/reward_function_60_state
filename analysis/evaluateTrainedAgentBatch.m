@@ -9,7 +9,7 @@ clear functions;
 rehash;
 
 %% USER SETTINGS
-agentFile = "C:\trainedAgentsProtesisNew\00_oldy\_\26-07-03 23 51 13_state_52_1000_reward_263\Agent1000.mat";
+agentFile = "C:\trainedAgentsProtesisNew\00_oldy\_\26-07-02 18 25 40_State_60_1000_reward_265\Agent1000.mat";
 configurationTag = "R2.6.3_State52_Tracking";
 numEvaluationEpisodes = 300;
 randomSeed = 2026;

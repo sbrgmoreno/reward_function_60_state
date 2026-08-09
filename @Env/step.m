@@ -1,319 +1,290 @@
 function [observation, reward, isDone, loggedSignals] = step(this, action)
+% step
+%
+% Generic transition function for the prosthesis RL environment.
+%
+% Responsibilities:
+%   1) Validate and apply the selected action.
+%   2) Read EMG, glove and motor data.
+%   3) Update generic state memories.
+%   4) Build the next observation through calculateState.m.
+%   5) Compute reward and per-step metrics.
+%   6) Detect episode termination.
+%   7) Save episode diagnostics and consolidated tables.
+%
+% IMPORTANT:
+% The composition of the state is not hard-coded here. It is delegated to
+% calculateState.m and defineObservationInfo.m.
 
-    % Increment step counter
+    %% 1. STEP COUNTER
     this.c = this.c + 1;
+    t = this.c;
 
-    % ---- RESET por episodio: inicializar logs por step
-    if this.c == 1
-
-        this.prevQ = [];
-
-        this.aRawLog          = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.actionSatLog     = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.qLog             = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.qRefLog          = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.dqLog            = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.aAppliedLog      = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.rewardLog        = NaN(this.maxNumberStepsInEpisodes, 1);
-        %---------------------------------
-        this.rewardProgressLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardAgreementLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardWrongDirLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardNearLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardSuccessLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardEffortLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardOscLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardDeadZoneLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardRawLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.rewardClippedLog = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.isClippedLog = false(this.maxNumberStepsInEpisodes, 1);
-        %---------------------------------
-        this.effectNormLog    = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.dirAgreeLog      = false(this.maxNumberStepsInEpisodes, 4);
-        this.dErrLog          = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.errNormLog       = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.encRawLog        = NaN(this.maxNumberStepsInEpisodes, 4);
-        this.encEffectNormLog = NaN(this.maxNumberStepsInEpisodes, 1);
-
-        this.meanDistLog      = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.mseLog           = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.successLog       = NaN(this.maxNumberStepsInEpisodes, 1);
-        this.nearSuccessLog   = NaN(this.maxNumberStepsInEpisodes, 1);
-
-        this.rewardIndividualLog = cell(this.maxNumberStepsInEpisodes,1);
-        this.emgLog              = cell(this.maxNumberStepsInEpisodes,1);
-        this.encoderAdjustedLog  = cell(this.maxNumberStepsInEpisodes,1);
-        this.flexConvertedLog    = cell(this.maxNumberStepsInEpisodes,1);
-        this.encoderLog          = cell(this.maxNumberStepsInEpisodes,1);
-
-        
-
+    if t > this.maxNumberStepsInEpisodes
+        error( ...
+            'Env:StepBufferOverflow', ...
+            ['El step %d supera maxNumberStepsInEpisodes=%d. ' ...
+             'Revisa checkEndEpisode.m o aumenta el limite.'], ...
+            t, this.maxNumberStepsInEpisodes);
     end
 
-    % Unify actions if needed (single action -> 4 motors)
+    %% 2. ACTION VALIDATION
     if this.unifyActions
         action = action * [1 1 1 1];
     end
 
-    % Ensure action is numeric row vector
     if iscell(action)
         action = cell2mat(action);
     end
+
     if ~isnumeric(action)
-        error('action must be numeric');
+        error('Env:NonNumericAction', ...
+            'La accion debe ser numerica.');
     end
 
-    action = double(action);
+    action = double(action(:)');
 
-    % Expected size for 4 motors
-    expectedActionSize = 4;
-    if size(action,2) ~= expectedActionSize
-        error('The action size does not match the expected number of motors');
+    if numel(action) ~= 4
+        error( ...
+            'Env:InvalidActionSize', ...
+            'La accion debe contener 4 componentes; se recibieron %d.', ...
+            numel(action));
     end
 
-    % ===== DEBUG: fuerza acción para test de controlabilidad =====
-    if isprop(this,'forceActionDebug') && this.forceActionDebug
-        action = this.forcedActionValue;
+    if this.forceActionDebug
+        action = double(this.forcedActionValue(:)');
     end
 
-    % Log raw action
-    this.actionLog(this.c,:) = action;
+    this.actionLog(t,:) = action;
+
     if this.verbose
         fprintf('  actions=[%2d %2d %2d %2d]\n', action);
     end
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (1) SATURACIÓN / CLIPPING DE ACCIÓN
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %% 3. ACTION SATURATION AND CONTROLLER COMMAND
     actionSat = action;
 
     if this.rf_modify_actions
-        ACTION_MIN = -1;
-        ACTION_MAX =  1;
-        actionSat = max(min(actionSat, ACTION_MAX), ACTION_MIN);
+        actionSat = max(min(actionSat, 1), -1);
     end
 
-    this.actionSatLog(this.c,:) = actionSat;
+    this.actionSatLog(t,:) = actionSat;
 
-    % Acción aplicada al controlador (con speeds)
-    actionGain = configurables("actionGain");
-    actionApplied = actionSat .* this.speeds * actionGain;
+    actionGain = configurables('actionGain');
+    actionApplied = actionSat .* this.speeds .* actionGain;
+    actionApplied = max(min(actionApplied, 255), -255);
 
-    % Saturación de seguridad para simulador/controlador
-    CTRL_MIN = -255;
-    CTRL_MAX = 255;
-    actionApplied = max(min(actionApplied, CTRL_MAX), CTRL_MIN);
+    %% 4. APPLY ACTION
+    drawnow;
 
-    % fprintf("[DBG] actionSat=%s | speeds=%s | actionApplied=%s\n", ...
-    %     mat2str(actionSat), mat2str(this.speeds), mat2str(actionApplied));
-
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (2) APLICAR ACCIÓN
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    drawnow
     completed = this.prosthesis.sendAllSpeed( ...
-        actionApplied(1), actionApplied(2), actionApplied(3), actionApplied(4));
-    assert(completed, 'ERROR during sending speed to controller')
+        actionApplied(1), actionApplied(2), ...
+        actionApplied(3), actionApplied(4));
+
+    assert(completed, ...
+        'Env:ControllerCommandFailed', ...
+        'Error al enviar las velocidades al controlador.');
 
     while this.periodTic.toc() < this.period
-        drawnow
+        drawnow;
     end
 
     if this.wait_in_step
         while toc(this.period_realTic) < this.period
-            drawnow
+            drawnow;
         end
     end
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (3) LEER SENSORES / HARDWARE
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %% 5. READ SENSORS
     if this.usePrerecorded
-        t_elapsed = this.periodTic.elapsed_time;
-        assert(t_elapsed > 0.9*this.period && t_elapsed < 1.1*this.period, ...
-            "time elapsed %.2f is incorrect, must be %.2f", ...
-            t_elapsed, this.period)
+        tElapsed = this.periodTic.elapsed_time;
 
-        emg      = this.myo.readEmg(t_elapsed);
-        flexData = this.glove.read(t_elapsed);
+        assert( ...
+            tElapsed > 0.9*this.period && ...
+            tElapsed < 1.1*this.period, ...
+            'Env:InvalidElapsedTime', ...
+            ['El tiempo transcurrido %.4f s no coincide con ' ...
+             'period=%.4f s.'], ...
+            tElapsed, this.period);
+
+        emg = this.myo.readEmg(tElapsed);
+        flexData = this.glove.read(tElapsed);
     else
-        emg      = this.myo.readEmg();
+        emg = this.myo.readEmg();
         flexData = this.glove.read();
     end
 
     motorData = this.prosthesis.read();
-    this.encoderLog{this.c} = motorData;
 
-    % Encoder crudo para diagnóstico
-    encRaw = motorData(end,:);
-
-    % Fallbacks si llegan vacíos
-    if isempty(emg)
-        emg = this.emg;
-        warning("--------------------emg is empty")
-    else
-        this.emg = emg;
-    end
-
+    %% 6. ROBUST SENSOR FALLBACKS
     if isempty(motorData)
+        warning( ...
+            'Env:EmptyMotorStep', ...
+            ['motorData vacio en episodio %d, step %d. ' ...
+             'Se reutiliza la lectura anterior.'], ...
+            this.episodeCounter, t);
+
         motorData = this.motorData;
-        warning("--------------------motorData is empty")
     else
         this.motorData = motorData;
     end
 
+    if isempty(motorData)
+        error( ...
+            'Env:NoMotorFallback', ...
+            ['motorData esta vacio y no existe una lectura anterior ' ...
+             'disponible.']);
+    end
+
+    this.encoderLog{t} = motorData;
+    encRaw = motorData(end,:);
+
+    if isempty(emg)
+        warning( ...
+            'Env:EmptyEMGStep', ...
+            ['EMG vacio en episodio %d, step %d. ' ...
+             'Se reutiliza la ventana anterior.'], ...
+            this.episodeCounter, t);
+
+        emg = this.emg;
+    else
+        this.emg = emg;
+    end
+
+    if isempty(emg)
+        error( ...
+            'Env:NoEMGFallback', ...
+            ['EMG esta vacio y no existe una ventana anterior ' ...
+             'disponible.']);
+    end
+
     if isempty(flexData)
+        warning( ...
+            'Env:EmptyGloveStep', ...
+            ['Glove vacio en episodio %d, step %d. ' ...
+             'Se reutiliza la muestra anterior.'], ...
+            this.episodeCounter, t);
+
         flexData = this.flexData;
-        warning("--------------------flexdata is empty")
     else
         this.flexData = flexData;
     end
 
-    % Reset timers
+    if isempty(flexData)
+        error( ...
+            'Env:NoGloveFallback', ...
+            ['Glove esta vacio y no existe una muestra anterior ' ...
+             'disponible.']);
+    end
+
     this.periodTic.tic();
+
     if this.wait_in_step
         this.period_realTic = tic;
     end
 
     this.log(sprintf( ...
-        '%d. T=%.3f[s]. EmgSize %d. encodersSize %d. glovesize %d', ...
-        this.c, this.episodeTic.toc(this.c), ...
-        size(emg, 1), size(motorData, 1), size(flexData, 1)));
+        ['%d. T=%.3f s. EMG rows=%d. encoder rows=%d. ' ...
+         'glove rows=%d'], ...
+        t, this.episodeTic.toc(t), ...
+        size(emg,1), size(motorData,1), size(flexData,1)));
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (4) ACTUALIZAR ESTADO Y VARIABLES AUXILIARES (q y q_ref consistentes)
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    flexRefRaw = this.flexJoined_scaler(reduceFlexDimension(this.flexData)); % Nx4
-    flexRefRaw = max(0, min(1, flexRefRaw));
-
-    persistent qrefCalibLoaded
-    if isempty(qrefCalibLoaded)
-        S = load("qref_calibration.mat", "calib");
-        qrefCalibLoaded = S.calib;
-    end
-
-    this.flexConverted = map_glove_to_encoder(flexRefRaw, qrefCalibLoaded);
-
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % ===== q desde encoder crudo normalizado por motor =====
-    encRawMat = this.motorData;          
+    %% 7. GENERIC STATE AUXILIARY VARIABLES
+    encRawMat = this.motorData;
     encRawLast = encRawMat(end,:);
 
     encMin = [-10, 0, -1, 0];
     encMax = [175, 235, 485, 185];
 
-    adjEnc = (encRawMat - encMin) ./ (encMax - encMin);
-    adjEnc = max(0, min(1, adjEnc));
+    this.adjustEnc = ...
+        (double(encRawMat) - encMin) ./ ...
+        (encMax - encMin);
 
-    this.adjustEnc = adjEnc;
+    this.adjustEnc = max(0, min(1, this.adjustEnc));
 
-   %% ===== Corrección de q_ref por offset inicial + ganancia relativa =====
-
-    q_now = this.adjustEnc(end,:);
-    q_ref_raw = this.flexConverted;
-    
-    if this.c == 1
-        this.q0Episode = q_now;
-        this.qRef0Episode = q_ref_raw(end,:);
-    end
-    
-    q_ref_corrected = this.q0Episode + ...
-        (q_ref_raw - this.qRef0Episode) .* this.qRefGain;
-    
-    this.flexConverted = max(0, min(1, q_ref_corrected));
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-
-    if this.verbose && (this.c == 1 || mod(this.c,5) == 0)
-        fprintf('\n[ENC DEBUG] step=%d\n', this.c);
+    if this.verbose && (t == 1 || mod(t,5) == 0)
+        fprintf('\n[ENC DEBUG] step=%d\n', t);
         fprintf('encRaw(end,:)    = %s\n', mat2str(encRawLast,4));
-        fprintf('adjustEnc(end,:) = %s\n', mat2str(this.adjustEnc(end,:),4));
-        fprintf('flexRef(end,:)   = %s\n\n', mat2str(this.flexConverted(end,:),4));
-    end
+        fprintf('adjustEnc(end,:) = %s\n', ...
+            mat2str(this.adjustEnc(end,:),4));
 
-    this.State = this.calculateState(emg, motorData);
-    observation = this.State;
-
-
-    %calcular q_ref_state y err_state
-    q_ref_state = observation(45:48)';   % q_ref_pred
-    err_state   = observation(49:52)';   % err_pred
-    
-    % Forzar que reward y métricas usen la misma referencia que el estado
-    this.flexConverted = q_ref_state;
-
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (5) REWARD
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % reward = 0;
-    % rewardVector = zeros(1, expectedActionSize);
-    % 
-    % try
-    %     [reward, rewardVector, ~] = this.reward_function(this, actionSat);
-    % catch
-    %     try
-    %         [reward, rewardVector] = this.reward_function(this, actionSat);
-    %     catch
-    %         [reward, rewardVector, ~] = this.reward_function(this, actionSat, []);
-    %     end
-    % end
-    rewardInfo = struct();
-    
-    try
-        [reward, rewardVector, rewardInfo] = this.reward_function(this, actionSat);
-    catch
-        try
-            [reward, rewardVector] = this.reward_function(this, actionSat);
-            rewardInfo = struct();
-        catch
-            [reward, rewardVector, rewardInfo] = this.reward_function(this, actionSat, []);
+        if ~isempty(this.flexConverted)
+            fprintf('qRef anterior   = %s\n\n', ...
+                mat2str(this.flexConverted(end,:),4));
         end
     end
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % ---- Extraer componentes de recompensa
-    rProgress = getfield_or_default(rewardInfo, "rProgress", NaN);
-    rAgreement = getfield_or_default(rewardInfo, "rAgreement", NaN);
-    rWrongDirection = getfield_or_default(rewardInfo, "rWrongDirection", NaN);
-    rNear = getfield_or_default(rewardInfo, "rNear", NaN);
-    rSuccess = getfield_or_default(rewardInfo, "rSuccess", NaN);
-    rEffort = getfield_or_default(rewardInfo, "rEffort", NaN);
-    rOscillation = getfield_or_default(rewardInfo, "rOscillation", NaN);
-    rDeadZone = getfield_or_default(rewardInfo, "rDeadZone", NaN);
-    rewardRaw = getfield_or_default(rewardInfo, "rewardRaw", reward);
-    rewardClipped = getfield_or_default(rewardInfo, "rewardClipped", reward);
-    isClipped = getfield_or_default(rewardInfo, "isClipped", false);
+    this.prevAction = actionSat(:);
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %% 8. BUILD NEXT OBSERVATION
+    this.State = this.calculateState(emg, motorData);
+    observation = this.State;
 
-    % % ---- Default reward component values
-    % rProgress = NaN;
-    % rAgreement = NaN;
-    % rWrongDirection = NaN;
-    % rNear = NaN;
-    % rSuccess = NaN;
-    % rEffort = NaN;
-    % rOscillation = NaN;
-    % rDeadZone = NaN;
-    % rewardRaw = reward;
-    % rewardClipped = reward;
-    % isClipped = false;
+    expectedObsLength = prod(getObservationInfo(this).Dimension);
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (6) MÉTRICAS POR STEP
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    q     = this.adjustEnc(end,:);
-    q_ref = this.flexConverted(end,:);
-    e     = q - q_ref;
-    
+    assert( ...
+        numel(observation) == expectedObsLength, ...
+        'Env:ObservationLengthMismatch', ...
+        ['calculateState devolvio %d valores y ObservationInfo ' ...
+         'espera %d.'], ...
+        numel(observation), expectedObsLength);
 
+    if isempty(this.adjustEnc) || isempty(this.flexConverted)
+        error( ...
+            'Env:StateContract', ...
+            ['calculateState debe actualizar adjustEnc y flexConverted ' ...
+             'para que la reward y las metricas sean genericas.']);
+    end
 
-    t = this.c;
+    %% 9. REWARD
+    rewardInfo = struct();
 
-    this.qLog(t,:)    = q;
-    this.qRefLog(t,:) = q_ref;
+    try
+        [reward, rewardVector, rewardInfo] = ...
+            this.reward_function(this, actionSat);
+    catch firstError
+        try
+            [reward, rewardVector] = ...
+                this.reward_function(this, actionSat);
+            rewardInfo = struct();
+        catch
+            try
+                [reward, rewardVector, rewardInfo] = ...
+                    this.reward_function(this, actionSat, []);
+            catch
+                rethrow(firstError);
+            end
+        end
+    end
 
-    this.aRawLog(t,:)     = actionSat;
+    rProgress = getfield_or_default(rewardInfo, 'rProgress', NaN);
+    rAgreement = getfield_or_default(rewardInfo, 'rAgreement', NaN);
+    rWrongDirection = getfield_or_default(rewardInfo, 'rWrongDirection', NaN);
+    rNear = getfield_or_default(rewardInfo, 'rNear', NaN);
+    rSuccess = getfield_or_default(rewardInfo, 'rSuccess', NaN);
+    rEffort = getfield_or_default(rewardInfo, 'rEffort', NaN);
+    rOscillation = getfield_or_default(rewardInfo, 'rOscillation', NaN);
+    rDeadZone = getfield_or_default(rewardInfo, 'rDeadZone', NaN);
+    rewardRaw = getfield_or_default(rewardInfo, 'rewardRaw', reward);
+    rewardClipped = getfield_or_default(rewardInfo, 'rewardClipped', reward);
+    isClipped = getfield_or_default(rewardInfo, 'isClipped', false);
+
+    %% 10. PER-STEP METRICS
+    q = reshape(this.adjustEnc(end,:), 1, []);
+    qRef = reshape(this.flexConverted(end,:), 1, []);
+
+    if numel(q) ~= 4 || numel(qRef) ~= 4
+        error( ...
+            'Env:InvalidMetricVectors', ...
+            'q y qRef deben contener exactamente 4 valores.');
+    end
+
+    e = q - qRef;
+
+    this.qLog(t,:) = q;
+    this.qRefLog(t,:) = qRef;
+
+    this.aRawLog(t,:) = actionSat;
     this.aAppliedLog(t,:) = actionApplied;
 
     if t == 1
@@ -321,207 +292,343 @@ function [observation, reward, isDone, loggedSignals] = step(this, action)
     else
         dq = q - this.qLog(t-1,:);
     end
+
     this.dqLog(t,:) = dq;
     this.effectNormLog(t) = norm(dq);
 
     this.encRawLog(t,:) = encRaw;
+
     if t == 1
         dEncRaw = zeros(1,4);
     else
         dEncRaw = encRaw - this.encRawLog(t-1,:);
     end
-    this.encEffectNormLog(t) = norm(dEncRaw);
 
+    this.encEffectNormLog(t) = norm(dEncRaw);
     this.errNormLog(t) = norm(e);
 
     if t == 1
         this.dErrLog(t) = 0;
     else
-        this.dErrLog(t) = this.errNormLog(t-1) - this.errNormLog(t);
+        this.dErrLog(t) = ...
+            this.errNormLog(t-1) - this.errNormLog(t);
     end
 
-    obsDir = sign(dq);
-    desiredDQdir = -sign(e);
-    this.dirAgreeLog(t,:) = (obsDir == desiredDQdir) & (obsDir ~= 0);
+    observedDirection = sign(dq);
+    desiredDirection = -sign(e);
 
-    % Métricas escalares
+    this.dirAgreeLog(t,:) = ...
+        (observedDirection == desiredDirection) & ...
+        (observedDirection ~= 0);
+
     this.meanDistStep = mean(abs(e));
-    this.mseStep      = mean(e.^2);
+    this.mseStep = mean(e.^2);
 
     thrSuccess = 0.20;
-    thrNear    = 0.30;
+    thrNear = 0.30;
 
     absErr = abs(e);
-    this.successStep     = all(absErr < thrSuccess);
+
+    this.successStep = all(absErr < thrSuccess);
     this.nearSuccessStep = all(absErr < thrNear);
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (7) LOGS
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    this.emgLog{this.c} = emg;
-    this.encoderAdjustedLog{this.c} = this.adjustEnc;
-    this.rewardLog(this.c) = reward;
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    %%%%%%%%%%%%%%%%DESCOMPOSICION REWARD %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    this.rewardProgressLog(this.c) = rProgress;
-    this.rewardAgreementLog(this.c) = rAgreement;
-    this.rewardWrongDirLog(this.c) = rWrongDirection;
-    this.rewardNearLog(this.c) = rNear;
-    this.rewardSuccessLog(this.c) = rSuccess;
-    this.rewardEffortLog(this.c) = rEffort;
-    this.rewardOscLog(this.c) = rOscillation;
-    this.rewardDeadZoneLog(this.c) = rDeadZone;
-    this.rewardRawLog(this.c) = rewardRaw;
-    this.rewardClippedLog(this.c) = rewardClipped;
-    this.isClippedLog(this.c) = isClipped;
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %% 11. PER-STEP LOGS
+    this.emgLog{t} = emg;
+    this.encoderAdjustedLog{t} = this.adjustEnc;
 
-    this.rewardIndividualLog{this.c} = rewardVector;
-    this.flexConvertedLog{this.c} = this.flexConverted;
+    this.rewardLog(t) = reward;
 
-    this.meanDistLog(this.c) = this.meanDistStep;
-    this.mseLog(this.c)      = this.mseStep;
-    this.successLog(this.c)  = this.successStep;
-    this.nearSuccessLog(this.c) = this.nearSuccessStep;
+    this.rewardProgressLog(t) = rProgress;
+    this.rewardAgreementLog(t) = rAgreement;
+    this.rewardWrongDirLog(t) = rWrongDirection;
+    this.rewardNearLog(t) = rNear;
+    this.rewardSuccessLog(t) = rSuccess;
+    this.rewardEffortLog(t) = rEffort;
+    this.rewardOscLog(t) = rOscillation;
+    this.rewardDeadZoneLog(t) = rDeadZone;
+    this.rewardRawLog(t) = rewardRaw;
+    this.rewardClippedLog(t) = rewardClipped;
+    this.isClippedLog(t) = isClipped;
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-    % (8) TERMINAL CONDITION
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    this.rewardIndividualLog{t} = rewardVector;
+    this.flexConvertedLog{t} = this.flexConverted;
+
+    this.meanDistLog(t) = this.meanDistStep;
+    this.mseLog(t) = this.mseStep;
+    this.successLog(t) = this.successStep;
+    this.nearSuccessLog(t) = this.nearSuccessStep;
+
+    %% 12. TERMINAL CONDITION
     isDone = this.checkEndEpisode();
 
     if isDone
+        if strlength(string(this.terminationReason)) == 0
+            warning( ...
+                'Env:MissingTerminationReason', ...
+                ['El episodio %d termino, pero terminationReason ' ...
+                 'esta vacio. Se asignara Unknown.'], ...
+                this.episodeCounter);
+
+            this.terminationReason = "Unknown";
+        end
+
+        fprintf('\n[EPISODE TERMINATION]\n');
+        fprintf('Episode:            %d\n', this.episodeCounter);
+        fprintf('Steps:              %d\n', t);
+        fprintf('Myo exhausted:      %d\n', this.myo.exhausted);
+        fprintf('Glove exhausted:    %d\n', this.glove.exhausted);
+        fprintf('Termination reason: %s\n', ...
+            char(string(this.terminationReason)));
+
         this.episodeCount = this.episodeCount + 1;
-        this.meanDistEpisode(this.episodeCount) = mean(this.meanDistLog(1:this.c), 'omitnan');
-        this.successRateEpisode(this.episodeCount) = mean(this.successLog(1:this.c), 'omitnan');
-        this.mseEpisode(this.episodeCount) = mean(this.mseLog(1:this.c), 'omitnan');
+        epIdx = this.episodeCount;
 
-        % ===== métricas de error norm por episodio =====
-        this.minErrNormEpisode(this.episodeCount) = min(this.errNormLog(1:this.c), [], 'omitnan');
-        this.finalErrNormEpisode(this.episodeCount) = this.errNormLog(this.c);
+        this.episodeStepsHistory(epIdx,1) = t;
+        this.terminationReasonHistory(epIdx,1) = ...
+            string(this.terminationReason);
+        this.repetitionIdHistory(epIdx,1) = this.repetitionId;
+        this.episodeTypeHistory(epIdx,1) = string(this.episodeType);
+        this.emgLengthHistory(epIdx,1) = this.emgLength;
+        this.gloveLengthHistory(epIdx,1) = this.gloveLength;
 
-        % ===== métricas finales del episodio =====
+        this.meanDistEpisode(epIdx) = ...
+            mean(this.meanDistLog(1:t), 'omitnan');
+        this.successRateEpisode(epIdx) = ...
+            mean(this.successLog(1:t), 'omitnan');
+        this.mseEpisode(epIdx) = ...
+            mean(this.mseLog(1:t), 'omitnan');
+
+        this.minErrNormEpisode(epIdx) = ...
+            min(this.errNormLog(1:t), [], 'omitnan');
+        this.finalErrNormEpisode(epIdx) = this.errNormLog(t);
+
         finalErr = abs(e);
 
         this.finalAbsErrEpisode = finalErr;
-        this.finalMeanAbsErr    = mean(finalErr);
-        this.finalMaxAbsErr     = max(finalErr);
-        this.nearSuccessEpisode = any(this.nearSuccessLog(1:this.c) == 1);
+        this.finalMeanAbsErr = mean(finalErr);
+        this.finalMaxAbsErr = max(finalErr);
+        this.nearSuccessEpisode = ...
+            any(this.nearSuccessLog(1:t) == 1);
 
-        % ===== guardar historial por episodio =====
-        this.finalMeanAbsErrEpisode(this.episodeCount) = this.finalMeanAbsErr;
-        this.finalMaxAbsErrEpisode(this.episodeCount)  = this.finalMaxAbsErr;
-        this.nearSuccessEpisodeHistory(this.episodeCount) = this.nearSuccessEpisode;
+        this.finalMeanAbsErrEpisode(epIdx) = ...
+            this.finalMeanAbsErr;
+        this.finalMaxAbsErrEpisode(epIdx) = ...
+            this.finalMaxAbsErr;
+        this.nearSuccessEpisodeHistory(epIdx) = ...
+            this.nearSuccessEpisode;
 
-        % ===== resumen de acciones usadas =====
-        A_ep = this.aRawLog(1:this.c,:);
-        [Auniq, ~, ic] = unique(A_ep, 'rows');
-        counts = accumarray(ic, 1);
+        episodeActions = this.actionLog(1:t,:);
+        [uniqueActions, ~, actionClass] = ...
+            unique(episodeActions, 'rows');
+        actionCounts = accumarray(actionClass, 1);
 
-        fprintf("\n[EP DIAG] final abs error per motor = %s\n", mat2str(finalErr,4));
-        fprintf("[EP DIAG] final mean(abs(err)) = %.6f | final max(abs(err)) = %.6f\n", ...
+        fprintf('\n[EP DIAG] final abs error per motor = %s\n', ...
+            mat2str(finalErr,4));
+        fprintf( ...
+            ['[EP DIAG] final mean(abs(err)) = %.6f | ' ...
+             'final max(abs(err)) = %.6f\n'], ...
             this.finalMeanAbsErr, this.finalMaxAbsErr);
-        fprintf("[EP DIAG] strict success ever = %d | near success ever = %d\n", ...
-            any(this.successLog(1:this.c) == 1), this.nearSuccessEpisode);
+        fprintf( ...
+            ['[EP DIAG] strict success ever = %d | ' ...
+             'near success ever = %d\n'], ...
+            any(this.successLog(1:t) == 1), ...
+            this.nearSuccessEpisode);
 
-        fprintf("[EP DIAG] unique actions used = %d\n", size(Auniq,1));
-        for k = 1:size(Auniq,1)
-            fprintf("  action %s -> %d times\n", mat2str(Auniq(k,:)), counts(k));
+        fprintf('[EP DIAG] unique actions used = %d\n', ...
+            size(uniqueActions,1));
+
+        for k = 1:size(uniqueActions,1)
+            fprintf('  action %s -> %d times\n', ...
+                mat2str(uniqueActions(k,:)), ...
+                actionCounts(k));
         end
 
-        encEp = this.encRawLog(1:this.c,:);
-        encMinEp = min(encEp, [], 1);
-        encMaxEp = max(encEp, [], 1);
+        encoderEpisode = this.encRawLog(1:t,:);
+        encoderMinimum = min(encoderEpisode, [], 1);
+        encoderMaximum = max(encoderEpisode, [], 1);
 
-        fprintf("[ENC RANGE] min per motor = %s\n", mat2str(encMinEp,4));
-        fprintf("[ENC RANGE] max per motor = %s\n", mat2str(encMaxEp,4));
+        fprintf('[ENC RANGE] min per motor = %s\n', ...
+            mat2str(encoderMinimum,4));
+        fprintf('[ENC RANGE] max per motor = %s\n', ...
+            mat2str(encoderMaximum,4));
 
-        dEncPerMotor = diff(this.encRawLog(1:this.c,:),1,1);
-        meanAbsDEncPerMotor = mean(abs(dEncPerMotor),1,'omitnan');
+        if t > 1
+            encoderDifference = diff(encoderEpisode, 1, 1);
+            meanAbsEncoderDifference = ...
+                mean(abs(encoderDifference), 1, 'omitnan');
+        else
+            meanAbsEncoderDifference = zeros(1,4);
+        end
 
         fprintf('[ENC MOTOR DIAG] mean abs dEnc per motor = %s\n', ...
-            mat2str(meanAbsDEncPerMotor,4));
+            mat2str(meanAbsEncoderDifference,4));
 
-        fprintf("\n[ENC RAW] mean ||dEnc|| = %.6f | dead-zone raw = %.2f%%\n", ...
-            mean(this.encEffectNormLog(1:this.c), 'omitnan'), ...
-            100*mean(this.encEffectNormLog(1:this.c) < 1e-9, 'omitnan'));
+        fprintf( ...
+            ['\n[ENC RAW] mean ||dEnc|| = %.6f | ' ...
+             'dead-zone raw = %.2f%%\n'], ...
+            mean(this.encEffectNormLog(1:t), 'omitnan'), ...
+            100 * mean(this.encEffectNormLog(1:t) < 1e-9, 'omitnan'));
 
-        % =========================================================
-        % Guardado para diagnóstico de encoders
-        % =========================================================
-        outDir = fullfile(this.episode_folder, "encoder_diagnostics");
-        if ~exist(outDir, "dir")
+        %% 13. SAVE ENCODER DIAGNOSTIC
+        outDir = fullfile(this.episode_folder, 'encoder_diagnostics');
+
+        if ~isfolder(outDir)
             mkdir(outDir);
         end
-        
-        encoderDiag.episodeCount = this.episodeCount;
+
+        % Defensive orientation check for scalar logs.
+        scalarLogNames = { ...
+            'rewardLog', ...
+            'rewardProgressLog', ...
+            'rewardAgreementLog', ...
+            'rewardWrongDirLog', ...
+            'rewardNearLog', ...
+            'rewardSuccessLog', ...
+            'rewardEffortLog', ...
+            'rewardOscLog', ...
+            'rewardDeadZoneLog', ...
+            'rewardRawLog', ...
+            'rewardClippedLog', ...
+            'isClippedLog', ...
+            'effectNormLog', ...
+            'encEffectNormLog', ...
+            'errNormLog', ...
+            'dErrLog', ...
+            'meanDistLog', ...
+            'mseLog', ...
+            'successLog', ...
+            'nearSuccessLog'};
+
+        for logIndex = 1:numel(scalarLogNames)
+            currentLogName = scalarLogNames{logIndex};
+            currentLog = this.(currentLogName);
+
+            if numel(currentLog) < t
+                error( ...
+                    'Env:IncompleteScalarLog', ...
+                    ['El log %s contiene %d valores y el episodio ' ...
+                     'requiere al menos %d.'], ...
+                    currentLogName, ...
+                    numel(currentLog), ...
+                    t);
+            end
+        end
+
+        encoderDiag = struct();
+
+        encoderDiag.episodeCount = epIdx;
         encoderDiag.episodeCounter = this.episodeCounter;
         encoderDiag.repetitionId = this.repetitionId;
-        encoderDiag.episodeType  = this.episodeType;
-        encoderDiag.steps        = this.c;
-        
-        % Señales principales
-        encoderDiag.encRawLog        = this.encRawLog(1:this.c,:);    % encoder crudo
-        encoderDiag.adjustEncLog     = this.qLog(1:this.c,:);         % q normalizado
-        encoderDiag.flexConvertedLog = this.qRefLog(1:this.c,:);      % q_ref calibrado
-        
-        % Dinámica
-        encoderDiag.dqLog            = this.dqLog(1:this.c,:);
-        encoderDiag.encEffectNormLog = this.encEffectNormLog(1:this.c,:);
-        encoderDiag.effectNormLog    = this.effectNormLog(1:this.c,:);
-        
-        % Error y recompensa
-        encoderDiag.errNormLog       = this.errNormLog(1:this.c,:);
-        encoderDiag.dErrLog          = this.dErrLog(1:this.c,:);
-        encoderDiag.rewardLog        = this.rewardLog(1:this.c,:);
+        encoderDiag.episodeType = this.episodeType;
+        encoderDiag.steps = t;
 
-        % descomposicion reward
-        encoderDiag.rewardProgressLog = this.rewardProgressLog(1:this.c,:);
-        encoderDiag.rewardAgreementLog = this.rewardAgreementLog(1:this.c,:);
-        encoderDiag.rewardWrongDirLog = this.rewardWrongDirLog(1:this.c,:);
-        encoderDiag.rewardNearLog = this.rewardNearLog(1:this.c,:);
-        encoderDiag.rewardSuccessLog = this.rewardSuccessLog(1:this.c,:);
-        encoderDiag.rewardEffortLog = this.rewardEffortLog(1:this.c,:);
-        encoderDiag.rewardOscLog = this.rewardOscLog(1:this.c,:);
-        encoderDiag.rewardDeadZoneLog = this.rewardDeadZoneLog(1:this.c,:);
-        encoderDiag.rewardRawLog = this.rewardRawLog(1:this.c,:);
-        encoderDiag.rewardClippedLog = this.rewardClippedLog(1:this.c,:);
-        encoderDiag.isClippedLog = this.isClippedLog(1:this.c,:);
-        
-        % Acciones
-        encoderDiag.aRawLog          = this.aRawLog(1:this.c,:);
-        encoderDiag.aAppliedLog      = this.aAppliedLog(1:this.c,:);
-        encoderDiag.actionSatLog     = this.actionSatLog(1:this.c,:);
-        
-        % Métricas
-        encoderDiag.meanDistLog      = this.meanDistLog(1:this.c,:);
-        encoderDiag.mseLog           = this.mseLog(1:this.c,:);
-        encoderDiag.successLog       = this.successLog(1:this.c,:);
-        encoderDiag.nearSuccessLog   = this.nearSuccessLog(1:this.c,:);
-        
-        diagFile = fullfile(outDir, sprintf("encoder_diag_ep_%04d.mat", this.episodeCount));
-        save(diagFile, "encoderDiag");
-        
-        fprintf("\n[ENC DIAG SAVED] %s\n", diagFile);
-        
-        % guardar logs funcionales del episodio
-        if isprop(this, 'saveEpisodeLogs') && this.saveEpisodeLogs
-            saveEpisodeLogs(this);
+        encoderDiag.emgLength = this.emgLength;
+        encoderDiag.gloveLength = this.gloveLength;
+        encoderDiag.myoExhausted = this.myo.exhausted;
+        encoderDiag.gloveExhausted = this.glove.exhausted;
+        encoderDiag.terminationReason = ...
+            string(this.terminationReason);
+
+        encoderDiag.encRawLog = this.encRawLog(1:t,:);
+        encoderDiag.adjustEncLog = this.qLog(1:t,:);
+        encoderDiag.flexConvertedLog = this.qRefLog(1:t,:);
+
+        encoderDiag.dqLog = this.dqLog(1:t,:);
+        encoderDiag.encEffectNormLog = ...
+            reshape(this.encEffectNormLog(1:t), [], 1);
+
+        encoderDiag.effectNormLog = ...
+            reshape(this.effectNormLog(1:t), [], 1);
+
+        encoderDiag.errNormLog = ...
+            reshape(this.errNormLog(1:t), [], 1);
+
+        encoderDiag.dErrLog = ...
+            reshape(this.dErrLog(1:t), [], 1);
+
+        encoderDiag.rewardLog = ...
+            reshape(this.rewardLog(1:t), [], 1);
+
+        encoderDiag.rewardProgressLog = ...
+            reshape(this.rewardProgressLog(1:t), [], 1);
+
+        encoderDiag.rewardAgreementLog = ...
+            reshape(this.rewardAgreementLog(1:t), [], 1);
+
+        encoderDiag.rewardWrongDirLog = ...
+            reshape(this.rewardWrongDirLog(1:t), [], 1);
+
+        encoderDiag.rewardNearLog = ...
+            reshape(this.rewardNearLog(1:t), [], 1);
+
+        encoderDiag.rewardSuccessLog = ...
+            reshape(this.rewardSuccessLog(1:t), [], 1);
+
+        encoderDiag.rewardEffortLog = ...
+            reshape(this.rewardEffortLog(1:t), [], 1);
+
+        encoderDiag.rewardOscLog = ...
+            reshape(this.rewardOscLog(1:t), [], 1);
+
+        encoderDiag.rewardDeadZoneLog = ...
+            reshape(this.rewardDeadZoneLog(1:t), [], 1);
+
+        encoderDiag.rewardRawLog = ...
+            reshape(this.rewardRawLog(1:t), [], 1);
+
+        encoderDiag.rewardClippedLog = ...
+            reshape(this.rewardClippedLog(1:t), [], 1);
+
+        encoderDiag.isClippedLog = ...
+            reshape(this.isClippedLog(1:t), [], 1);
+
+        encoderDiag.actionLog = this.actionLog(1:t,:);
+        encoderDiag.aRawLog = this.aRawLog(1:t,:);
+        encoderDiag.aAppliedLog = this.aAppliedLog(1:t,:);
+        encoderDiag.actionSatLog = this.actionSatLog(1:t,:);
+
+        encoderDiag.meanDistLog = ...
+            reshape(this.meanDistLog(1:t), [], 1);
+
+        encoderDiag.mseLog = ...
+            reshape(this.mseLog(1:t), [], 1);
+
+        encoderDiag.successLog = ...
+            reshape(this.successLog(1:t), [], 1);
+
+        encoderDiag.nearSuccessLog = ...
+            reshape(this.nearSuccessLog(1:t), [], 1);
+
+        diagFile = fullfile( ...
+            outDir, ...
+            sprintf('encoder_diag_ep_%04d.mat', epIdx));
+
+        save(diagFile, 'encoderDiag');
+
+        fprintf('\n[ENC DIAG SAVED] %s\n', diagFile);
+
+        %% 14. SAVE CONSOLIDATED TRAINING TABLES
+        try
+            this.saveTrainingDiagnosticTables();
+        catch ME
+            warning( ...
+                'Env:TrainingDiagnosticTablesFailed', ...
+                ['No se pudieron guardar las tablas diagnosticas ' ...
+                 'del episodio %d: %s'], ...
+                epIdx, ME.message);
         end
     end
 
+    %% 15. STANDARD EPISODE SAVE
     if isDone && this.flagSaveTraining
-        if isprop(this,'saveEpisodes') && this.saveEpisodes
-            this.saveEpisode();
-        end
+        this.saveEpisode();
     end
 
     notifyEnvUpdated(this);
     loggedSignals = [];
-    drawnow
+    drawnow;
 end
 
-
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 function value = getfield_or_default(S, fieldName, defaultValue)
     if isstruct(S) && isfield(S, fieldName)
         value = S.(fieldName);
@@ -530,822 +637,3 @@ function value = getfield_or_default(S, fieldName, defaultValue)
     end
 end
 
-
-
-
-% function [observation, reward, isDone, loggedSignals] = step(this, action)
-% 
-%     % Increment step counter
-%     this.c = this.c + 1;
-% 
-%     % ---- RESET por episodio: inicializar logs por step
-%     if this.c == 1
-% 
-%     this.prevQ = [];
-% 
-%     this.aRawLog         = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.actionSatLog    = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.qLog            = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.qRefLog         = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.dqLog           = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.aAppliedLog     = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.rewardLog       = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.effectNormLog   = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.dirAgreeLog     = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.dErrLog         = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.errNormLog      = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.encRawLog       = NaN(this.maxNumberStepsInEpisodes, 4);
-%     this.encEffectNormLog= NaN(this.maxNumberStepsInEpisodes, 1);
-% 
-%     this.meanDistLog     = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.mseLog          = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.successLog      = NaN(this.maxNumberStepsInEpisodes, 1);
-%     this.nearSuccessLog  = NaN(this.maxNumberStepsInEpisodes, 1);
-% 
-%     this.rewardIndividualLog = cell(this.maxNumberStepsInEpisodes,1);
-%     this.emgLog             = cell(this.maxNumberStepsInEpisodes,1);
-%     this.encoderAdjustedLog = cell(this.maxNumberStepsInEpisodes,1);
-%     this.flexConvertedLog   = cell(this.maxNumberStepsInEpisodes,1);
-%     this.encoderLog         = cell(this.maxNumberStepsInEpisodes,1);
-% 
-%     end
-% 
-%     % Unify actions if needed (single action -> 4 motors)
-%     if this.unifyActions
-%         action = action * [1 1 1 1];
-%     end
-% 
-%     % Ensure action is numeric row vector
-%     if iscell(action)
-%         action = cell2mat(action);
-%     end
-%     if ~isnumeric(action)
-%         error('action must be numeric');
-%     end
-% 
-%     action = double(action);
-% 
-%     % Expected size for 4 motors
-%     expectedActionSize = 4;
-%     if size(action,2) ~= expectedActionSize
-%         error('The action size does not match the expected number of motors');
-%     end
-% 
-%     % ===== DEBUG: fuerza acción para test de controlabilidad =====
-%     if isprop(this,'forceActionDebug') && this.forceActionDebug
-%         action = this.forcedActionValue;
-%     end
-% 
-%     % Log raw action
-%     this.actionLog(this.c,:) = action;
-%     if this.verbose
-%         fprintf('  actions=[%2d %2d %2d %2d]\n', action);
-%     end
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (1) SATURACIÓN / CLIPPING DE ACCIÓN
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     actionSat = action;
-% 
-%     if this.rf_modify_actions
-%         ACTION_MIN = -1;
-%         ACTION_MAX =  1;
-%         actionSat = max(min(actionSat, ACTION_MAX), ACTION_MIN);
-%     end
-% 
-%     this.actionSatLog(this.c,:) = actionSat;
-% 
-%     % Acción aplicada al controlador (con speeds)
-%     %actionApplied = actionSat .* this.speeds;
-%     %%%%%%%%%%%%%%% ^   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%% |   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%% |   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     actionGain = configurables("actionGain");   % o this.actionGain si lo haces propiedad
-%     actionApplied = actionSat .* this.speeds * actionGain;
-% 
-%     % Saturación de seguridad para simulador/controlador
-%     CTRL_MIN = -255;
-%     CTRL_MAX = 255;
-%     actionApplied = max(min(actionApplied, CTRL_MAX), CTRL_MIN);
-%     %%%%%%%%%%%% 1 LINEA COMENTADA %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% 
-%     fprintf("[DBG] actionSat=%s | speeds=%s | actionApplied=%s\n", ...
-%         mat2str(actionSat), mat2str(this.speeds), mat2str(actionApplied));
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (2) APLICAR ACCIÓN
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     drawnow
-%     completed = this.prosthesis.sendAllSpeed( ...
-%         actionApplied(1), actionApplied(2), actionApplied(3), actionApplied(4));
-%     assert(completed, 'ERROR during sending speed to controller')
-% 
-%     while this.periodTic.toc() < this.period
-%         drawnow
-%     end
-% 
-%     if this.wait_in_step
-%         while toc(this.period_realTic) < this.period
-%             drawnow
-%         end
-%     end
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (3) LEER SENSORES / HARDWARE
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     if this.usePrerecorded
-%         t_elapsed = this.periodTic.elapsed_time;
-%         assert(t_elapsed > 0.9*this.period && t_elapsed < 1.1*this.period, ...
-%             "time elapsed %.2f is incorrect, must be %.2f", ...
-%             t_elapsed, this.period)
-% 
-%         emg      = this.myo.readEmg(t_elapsed);
-%         flexData = this.glove.read(t_elapsed);
-%     else
-%         emg      = this.myo.readEmg();
-%         flexData = this.glove.read();
-%     end
-% 
-%     motorData = this.prosthesis.read();
-%     this.encoderLog{this.c} = motorData;
-% 
-%     % Encoder crudo para diagnóstico
-%     encRaw = motorData(end,:);
-% 
-%     % Fallbacks si llegan vacíos
-%     if isempty(emg)
-%         emg = this.emg;
-%         warning("--------------------emg is empty")
-%     else
-%         this.emg = emg;
-%     end
-% 
-%     if isempty(motorData)
-%         motorData = this.motorData;
-%         warning("--------------------motorData is empty")
-%     else
-%         this.motorData = motorData;
-%     end
-% 
-%     if isempty(flexData)
-%         flexData = this.flexData;
-%         warning("--------------------flexdata is empty")
-%     else
-%         this.flexData = flexData;
-%     end
-% 
-%     % Reset timers
-%     this.periodTic.tic();
-%     if this.wait_in_step
-%         this.period_realTic = tic;
-%     end
-% 
-%     this.log(sprintf( ...
-%         '%d. T=%.3f[s]. EmgSize %d. encodersSize %d. glovesize %d', ...
-%         this.c, this.episodeTic.toc(this.c), ...
-%         size(emg, 1), size(motorData, 1), size(flexData, 1)));
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (4) ACTUALIZAR ESTADO Y VARIABLES AUXILIARES (q y q_ref consistentes)
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %--------------------- ANTESDESCOMENTADO---------------------------------------
-%     % this.flexConverted = this.flexJoined_scaler(reduceFlexDimension(this.flexData));
-%     % this.adjustEnc     = this.flexJoined_scaler(encoder2Flex(this.motorData));
-%     % 
-%     % % clipping seguro
-%     % this.flexConverted = max(0, min(1, this.flexConverted));
-%     % this.adjustEnc     = max(0, min(1, this.adjustEnc));
-%     %---------------------------------------------------------------------
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %this.flexConverted = this.flexJoined_scaler(reduceFlexDimension(this.flexData));
-%     %this.flexConverted = max(0, min(1, this.flexConverted));
-%     % =========================================================
-%     % Referencia desde glove (calibrada al espacio del encoder)
-%     % =========================================================
-%     flexRefRaw = this.flexJoined_scaler(reduceFlexDimension(this.flexData)); % Nx4
-%     flexRefRaw = max(0, min(1, flexRefRaw));
-% 
-%     persistent qrefCalibLoaded
-%     if isempty(qrefCalibLoaded)
-%         S = load("qref_calibration.mat", "calib");
-%         qrefCalibLoaded = S.calib;
-%     end
-% 
-%     this.flexConverted = map_glove_to_encoder(flexRefRaw, qrefCalibLoaded);
-% 
-% 
-% 
-%     % ===== q desde encoder crudo normalizado por motor =====
-%     encRawMat = this.motorData;          % Nx4
-%     encRawLast = encRawMat(end,:);
-% 
-%     % Ajuste provisional con rangos realistas observados
-%     % encMin = [0 0 -5 -10];
-%     % encMax = [250 320 120 340];
-% 
-%     %ajuste con p1/p99
-%     encMin = [-10, 0, -1, 0];
-%     encMax = [175, 235, 485, 185];
-% 
-%     adjEnc = (encRawMat - encMin) ./ (encMax - encMin);
-%     adjEnc = max(0, min(1, adjEnc));
-% 
-%     % Corrección de orientación (diagnóstico)
-%     %adjEnc(:,2) = 1 - adjEnc(:,2);
-%     %adjEnc(:,4) = 1 - adjEnc(:,4);
-% 
-%     this.adjustEnc = adjEnc;
-% 
-%     % ===== DEBUG de transformación de encoder =====
-%     if this.verbose && (this.c == 1 || mod(this.c,5) == 0)
-%         fprintf('\n[ENC DEBUG] step=%d\n', this.c);
-%         fprintf('encRaw(end,:)    = %s\n', mat2str(encRawLast,4));
-%         fprintf('adjustEnc(end,:) = %s\n', mat2str(this.adjustEnc(end,:),4));
-%         fprintf('flexRef(end,:)   = %s\n\n', mat2str(this.flexConverted(end,:),4));
-%     end
-%     %%%%%%%%%%%%%%%%% 4 LINEAS COMENTADAS %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% 
-%     this.State = this.calculateState(emg, motorData);
-%     observation = this.State;
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (5) REWARD
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     reward = 0;
-%     rewardVector = zeros(1, expectedActionSize);
-% 
-%     try
-%         [reward, rewardVector, ~] = this.reward_function(this, actionSat);
-%     catch
-%         try
-%             [reward, rewardVector] = this.reward_function(this, actionSat);
-%         catch
-%             [reward, rewardVector, ~] = this.reward_function(this, actionSat, []);
-%         end
-%     end
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (6) MÉTRICAS POR STEP
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     q     = this.adjustEnc(end,:);
-%     q_ref = this.flexConverted(end,:);
-%     e     = q - q_ref;
-% 
-%     % =========================
-%     % Sensitivity logging
-%     % =========================
-%     t = this.c;
-% 
-%     % if t == 1
-%     %     this.qLog          = NaN(this.maxNumberStepsInEpisodes, 4);
-%     %     this.qRefLog       = NaN(this.maxNumberStepsInEpisodes, 4);
-%     %     this.dqLog         = NaN(this.maxNumberStepsInEpisodes, 4);
-%     %     this.aRawLog       = NaN(this.maxNumberStepsInEpisodes, 4);
-%     %     this.aAppliedLog   = NaN(this.maxNumberStepsInEpisodes, 4);
-%     %     this.dirAgreeLog   = false(this.maxNumberStepsInEpisodes, 4);
-%     %     this.effectNormLog = NaN(this.maxNumberStepsInEpisodes, 1);
-%     %     this.errNormLog    = NaN(this.maxNumberStepsInEpisodes, 1);
-%     %     this.dErrLog       = NaN(this.maxNumberStepsInEpisodes, 1);
-%     % 
-%     %     this.encRawLog        = NaN(this.maxNumberStepsInEpisodes, 4);
-%     %     this.encEffectNormLog = NaN(this.maxNumberStepsInEpisodes, 1);
-%     % end
-% 
-%     this.qLog(t,:)    = q;
-%     this.qRefLog(t,:) = q_ref;
-% 
-%     this.aRawLog(t,:)     = actionSat;
-%     this.aAppliedLog(t,:) = actionApplied;
-% 
-%     if t == 1
-%         dq = zeros(1,4);
-%     else
-%         dq = q - this.qLog(t-1,:);
-%     end
-%     this.dqLog(t,:) = dq;
-%     this.effectNormLog(t) = norm(dq);
-% 
-%     this.encRawLog(t,:) = encRaw;
-%     if t == 1
-%         dEncRaw = zeros(1,4);
-%     else
-%         dEncRaw = encRaw - this.encRawLog(t-1,:);
-%     end
-%     this.encEffectNormLog(t) = norm(dEncRaw);
-% 
-%     this.errNormLog(t) = norm(e);
-% 
-%     if t == 1
-%         this.dErrLog(t) = 0;
-%     else
-%         this.dErrLog(t) = this.errNormLog(t-1) - this.errNormLog(t);
-%     end
-% 
-%     obsDir = sign(dq);
-%     desiredDQdir = -sign(e);
-%     this.dirAgreeLog(t,:) = (obsDir == desiredDQdir) & (obsDir ~= 0);
-% 
-%     % Métricas escalares
-%     this.meanDistStep = mean(abs(e));
-%     this.mseStep      = mean(e.^2);
-% 
-%     thrSuccess = 0.20;
-%     thrNear    = 0.30;
-% 
-%     absErr = abs(e);
-%     this.successStep     = all(absErr < thrSuccess);
-%     this.nearSuccessStep = all(absErr < thrNear);
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (7) LOGS
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     this.emgLog{this.c} = emg;
-%     this.encoderAdjustedLog{this.c} = this.adjustEnc;
-%     this.rewardLog(this.c) = reward;
-%     this.rewardIndividualLog{this.c} = rewardVector;
-%     this.flexConvertedLog{this.c} = this.flexConverted;
-% 
-%     this.meanDistLog(this.c) = this.meanDistStep;
-%     this.mseLog(this.c)      = this.mseStep;
-%     this.successLog(this.c)  = this.successStep;
-%     this.nearSuccessLog(this.c) = this.nearSuccessStep;
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % (8) TERMINAL CONDITION
-%     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     isDone = this.checkEndEpisode();
-% 
-%     if isDone
-%         this.episodeCount = this.episodeCount + 1;
-%         this.meanDistEpisode(this.episodeCount) = mean(this.meanDistLog(1:this.c), 'omitnan');
-%         this.successRateEpisode(this.episodeCount) = mean(this.successLog(1:this.c), 'omitnan');
-%         this.mseEpisode(this.episodeCount) = mean(this.mseLog(1:this.c), 'omitnan');
-% 
-%         % ===== métricas finales del episodio =====
-%         finalErr = abs(e);
-% 
-%         this.finalAbsErrEpisode = finalErr;
-%         this.finalMeanAbsErr    = mean(finalErr);
-%         this.finalMaxAbsErr     = max(finalErr);
-%         this.nearSuccessEpisode = any(this.nearSuccessLog(1:this.c) == 1);
-% 
-% 
-%         % ===== guardar historial por episodio =====
-%         this.finalMeanAbsErrEpisode(this.episodeCount) = this.finalMeanAbsErr;
-%         this.finalMaxAbsErrEpisode(this.episodeCount)  = this.finalMaxAbsErr;
-%         this.nearSuccessEpisodeHistory(this.episodeCount) = this.nearSuccessEpisode;
-% 
-%         % ===== resumen de acciones usadas =====
-%         A_ep = this.aRawLog(1:this.c,:);
-%         [Auniq, ~, ic] = unique(A_ep, 'rows');
-%         counts = accumarray(ic, 1);
-% 
-%         fprintf("\n[EP DIAG] final abs error per motor = %s\n", mat2str(finalErr,4));
-%         fprintf("[EP DIAG] final mean(abs(err)) = %.6f | final max(abs(err)) = %.6f\n", ...
-%             this.finalMeanAbsErr, this.finalMaxAbsErr);
-%         fprintf("[EP DIAG] strict success ever = %d | near success ever = %d\n", ...
-%             any(this.successLog(1:this.c) == 1), this.nearSuccessEpisode);
-% 
-%         fprintf("[EP DIAG] unique actions used = %d\n", size(Auniq,1));
-%         for k = 1:size(Auniq,1)
-%             fprintf("  action %s -> %d times\n", mat2str(Auniq(k,:)), counts(k));
-%         end
-% 
-%         %-----------------------------------------------------------------
-%         encEp = this.encRawLog(1:this.c,:);
-%         encMinEp = min(encEp, [], 1);
-%         encMaxEp = max(encEp, [], 1);
-% 
-%         fprintf("[ENC RANGE] min per motor = %s\n", mat2str(encMinEp,4));
-%         fprintf("[ENC RANGE] max per motor = %s\n", mat2str(encMaxEp,4));
-%         %-----------------------------------------------------------------
-%         %
-% 
-%         %-----------------------------------------------------------------        
-%         % ===== NUEVO DIAGNOSTICO POR MOTOR =====
-%         dEncPerMotor = diff(this.encRawLog(1:this.c,:),1,1);
-%         meanAbsDEncPerMotor = mean(abs(dEncPerMotor),1,'omitnan');
-% 
-%         fprintf('[ENC MOTOR DIAG] mean abs dEnc per motor = %s\n', ...
-%             mat2str(meanAbsDEncPerMotor,4));
-%         %-----------------------------------------------------------------
-% 
-% 
-%         fprintf("\n[ENC RAW] mean ||dEnc|| = %.6f | dead-zone raw = %.2f%%\n", ...
-%             mean(this.encEffectNormLog(1:this.c), 'omitnan'), ...
-%             100*mean(this.encEffectNormLog(1:this.c) < 1e-9, 'omitnan'));
-% 
-% 
-%         % =========================================================
-%         % Guardado para diagnóstico de encoders
-%         % =========================================================
-%         outDir = fullfile(this.episode_folder, "encoder_diagnostics");
-%         if ~exist(outDir, "dir")
-%             mkdir(outDir);
-%         end
-% 
-%         encoderDiag.episodeCounter = this.episodeCounter;
-%         encoderDiag.repetitionId   = this.repetitionId;
-%         encoderDiag.episodeType    = this.episodeType;
-%         encoderDiag.steps          = this.c;
-% 
-%         % logs efectivos del episodio
-%         encoderDiag.encRawLog = this.encRawLog(1:this.c,:);
-%         encoderDiag.adjustEncLog = this.qLog(1:this.c,:);       % q normalizado efectivo
-%         encoderDiag.flexConvertedLog = this.qRefLog(1:this.c,:); % referencia normalizada efectiva
-% 
-%         save(fullfile(outDir, sprintf("encoder_diag_ep_%04d.mat", this.episodeCounter)), "encoderDiag");
-% 
-%         %guardar metricas de cada episodio
-%         if isprop(this, 'saveEpisodeLogs') && this.saveEpisodeLogs
-%             saveEpisodeLogs(this);
-%         end
-% 
-% 
-%     end
-% 
-%     if isDone && this.flagSaveTraining
-%         if isprop(this,'saveEpisodes') && this.saveEpisodes
-%             this.saveEpisode();
-%         end
-%     end
-% 
-%     notifyEnvUpdated(this);
-%     loggedSignals = [];
-%     drawnow
-% end
-
-
-
-
-% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% %%%%%%%%%%%%%%% para funciones de recompensa V0 - V9 %%%%%%%%%%%
-% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% 
-% function [observation, reward, isDone, loggedSignals] = step(this, action)
-% 
-%     % Increment step counter
-%     this.c = this.c + 1;
-% 
-%     % RESET logs por episodio
-%     if this.c == 1
-%         this.meanDistLog = NaN(1, this.maxNumberStepsInEpisodes);
-%         this.mseLog      = NaN(1, this.maxNumberStepsInEpisodes);
-%         this.successLog  = NaN(1, this.maxNumberStepsInEpisodes);
-%     end
-% 
-%     % --- action checks
-%     if this.unifyActions
-%         action = action * [1 1 1 1];
-%     end
-%     if iscell(action), action = cell2mat(action); end
-%     if ~isnumeric(action), error('action must be numeric'); end
-% 
-%     expectedActionSize = size(this.actionLog,2);
-%     if size(action,2) ~= expectedActionSize
-%         error('Action size does not match actionLog size');
-%     end
-% 
-%     % Log raw action
-%     this.actionLog(this.c,:) = action;
-% 
-%     % -----------------------------------------
-%     % (1) Acción que se va a ejecutar (SAT opcional)
-%     % -----------------------------------------
-%     % Aquí NO calculamos reward todavía.
-%     % Solo obtenemos la acción "saturada" si aplica.
-%     actionSat = action;
-%     if this.rf_modify_actions
-%         % OJO: tu reward_function actualmente devuelve reward también.
-%         % Para no romper, llamamos pero IGNORAMOS reward ahora.
-%         % Si tu reward modifica la acción, aquí obtenemos actionSat.
-% 
-%         %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%         %%%%%%%%%%%%%%% para funciones de recompensa V0 - V9 %%%%%%%%%%%
-%         %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%         [~, ~, actionSat] = this.reward_function(this, action, []);
-%         %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     end
-%     this.actionSatLog(this.c,:) = actionSat;
-% 
-%     % Aplicar speeds para el controlador
-%     actionApplied = actionSat .* this.speeds;
-% 
-%     % -----------------------------------------
-%     % (2) Ejecutar acción y leer sensores
-%     % -----------------------------------------
-%     drawnow
-%     completed = this.prosthesis.sendAllSpeed( ...
-%         actionApplied(1), actionApplied(2), actionApplied(3), actionApplied(4));
-%     assert(completed, 'ERROR during sending speed to controller')
-% 
-%     while this.periodTic.toc() < this.period
-%         drawnow
-%     end
-%     if this.wait_in_step
-%         while toc(this.period_realTic) < this.period
-%             drawnow
-%         end
-%     end
-% 
-%     if this.usePrerecorded
-%         t_elapsed = this.periodTic.elapsed_time;
-%         emg = this.myo.readEmg(t_elapsed);
-%         flexData = this.glove.read(t_elapsed);
-%     else
-%         emg = this.myo.readEmg();
-%         flexData = this.glove.read();
-%     end
-% 
-%     motorData = this.prosthesis.read();
-%     this.encoderLog{this.c} = motorData;
-% 
-%     % fallbacks
-%     if isempty(emg), emg = this.emg; else, this.emg = emg; end
-%     if isempty(motorData), motorData = this.motorData; else, this.motorData = motorData; end
-%     if isempty(flexData), flexData = this.flexData; else, this.flexData = flexData; end
-% 
-%     % reset timers
-%     this.periodTic.tic();
-%     if this.wait_in_step, this.period_realTic = tic; end
-% 
-%     % -----------------------------------------
-%     % (3) Actualizar estado y variables auxiliares
-%     % -----------------------------------------
-%     this.State = this.calculateState(emg, motorData);
-%     observation = this.State;
-% 
-%     this.flexConverted = this.flexJoined_scaler(reduceFlexDimension(this.flexData));
-%     this.adjustEnc     = this.flexJoined_scaler(encoder2Flex(this.motorData));
-% 
-%     % -----------------------------------------
-%     % (4) Ahora SÍ calcular reward (ya existe q_ref)
-%     % -----------------------------------------
-%     reward = 0;
-%     rewardVector = zeros(1, expectedActionSize);
-% 
-%     if this.rf_modify_actions
-%         % si tu reward depende de flexConverted/adjustEnc ya está listo
-%         [reward, rewardVector, ~] = this.reward_function(this, actionSat, []);
-%     else
-%         [reward, rewardVector] = this.reward_function(this, actionSat, []);
-%     end
-% 
-%     % -----------------------------------------
-%     % (5) Métricas SIEMPRE en step.m
-%     % -----------------------------------------
-%     q     = this.adjustEnc(end,:);
-%     q_ref = this.flexConverted(end,:);
-%     e = q - q_ref;
-% 
-%     this.meanDistStep = mean(abs(e));
-%     this.mseStep      = mean(e.^2);
-% 
-%     thrSuccess = 0.03;
-%     this.successStep  = all(abs(e) < thrSuccess);
-% 
-%     % logs
-%     this.rewardLog(this.c) = reward;
-%     this.rewardIndividualLog{this.c} = rewardVector;
-%     this.flexConvertedLog{this.c} = this.flexConverted;
-%     this.encoderAdjustedLog{this.c} = this.adjustEnc;
-%     this.emgLog{this.c} = emg;
-% 
-%     this.meanDistLog(this.c) = this.meanDistStep;
-%     this.mseLog(this.c)      = this.mseStep;
-%     this.successLog(this.c)  = this.successStep;
-% 
-%     % terminar episodio
-%     isDone = this.checkEndEpisode();
-% 
-%     if isDone
-%         this.episodeCount = this.episodeCount + 1;
-%         this.meanDistEpisode(this.episodeCount) = mean(this.meanDistLog(1:this.c), 'omitnan');
-%         this.successRateEpisode(this.episodeCount) = mean(this.successLog(1:this.c), 'omitnan');
-%         this.mseEpisode(this.episodeCount) = mean(this.mseLog(1:this.c), 'omitnan');
-%     end
-% 
-%     if isDone && this.flagSaveTraining
-%         this.saveEpisode();
-%     end
-% 
-%     notifyEnvUpdated(this);
-%     loggedSignals = [];
-%     drawnow
-% end
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-% function [observation, reward, isDone, loggedSignals] = step(this, action)
-%     this.c = this.c + 1;
-% 
-%     %%%%%%%%%%%%%%%%%%%%------------------%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%------------------%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % ---- RESET por episodio: inicializar logs por step
-%     if this.c == 1
-%         this.meanDistLog = zeros(this.maxNumberStepsInEpisodes, 1);
-%         this.mseLog      = zeros(this.maxNumberStepsInEpisodes, 1);
-%         this.successLog  = zeros(this.maxNumberStepsInEpisodes, 1);
-%     end
-%     %%%%%%%%%%%%%%%%%%%%------------------%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%------------------%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% 
-%     %--- action verification depending matlab vers.
-%     % if ~isequal(matlabRelease.Release, "R2021b")
-%     %     %adjusting changes in toolbox apart from R2021b
-%     %     action = action{1};
-%     % end
-% 
-%     if this.unifyActions
-%         action = action * [1 1 1 1];
-%     end
-% 
-%     % Ensure action is of type double and has the correct size
-%     if iscell(action)
-%         action = cell2mat(action);
-%     end
-% 
-%     if ~isnumeric(action)
-%         error('action must be of numeric type');
-%     end
-% 
-%     % Ensure action has the correct dimensions
-%     expectedActionSize = size(this.actionLog, 2);
-%     if size(action, 2) ~= expectedActionSize
-%         error('The action size does not match the actionLog size');
-%     end
-% 
-%     this.actionLog(this.c, :) = action;
-%     fprintf('  actions=[%2d %2d %2d %2d]\n', action);
-% 
-%     if this.rf_modify_actions
-%         % action is clipped
-%         [reward, rewardVector, action] = this.reward_function(this, action, []);
-%         fprintf('actionSat=[%2d %2d %2d %2d]\n', action);
-%     %else
-%         % calculate reward without modifying actions
-%     %    [reward, rewardVector] = this.reward_function(this, action);
-%     end
-% 
-%     this.actionSatLog(this.c, :) = action;
-%     action = action .* this.speeds;
-% 
-%     %% applying action
-%     drawnow
-%     completed = this.prosthesis.sendAllSpeed(...
-%         action(1), action(2), action(3), action(4));
-% 
-%     assert(completed, 'ERROR during sending speed to controller')
-% 
-%     %% waiting data, applying action.
-%     while this.periodTic.toc() < this.period
-%         drawnow
-%     end
-% 
-%     if this.wait_in_step
-%         % waiting when half-hardware execution
-%         while toc(this.period_realTic) < this.period
-%             drawnow
-%         end
-%     end
-% 
-%     %% reading hardware
-%     if this.usePrerecorded
-%         % only waits a period
-%         t_elapsed = this.periodTic.elapsed_time;
-%         % supposedly it is a period
-%         assert(t_elapsed > 0.9*this.period && t_elapsed < 1.1*this.period, ...
-%             "time elapsed %.2f is incorrect, must be %.2f", ...
-%             t_elapsed, this.period)
-%         emg = this.myo.readEmg(t_elapsed);
-%         flexData = this.glove.read(t_elapsed);
-%     else
-%         emg = this.myo.readEmg(); % E-by-8
-%         flexData = this.glove.read(); % n-by-9 double
-%     end
-% 
-%     motorData = this.prosthesis.read(); % m-by-4 double
-% 
-%     this.encoderLog{this.c} = motorData;
-% 
-%     if isempty(emg)
-%         emg = this.emg;
-%         warning("--------------------emg is empty")
-%     else
-%         this.emg = emg;
-%     end
-% 
-%     if isempty(motorData)
-%         motorData = this.motorData;
-%         warning("--------------------motorData is empty")
-%     else
-%         this.motorData = motorData;
-%     end
-% 
-%     if isempty(flexData)
-%         flexData = this.flexData;
-%         warning("--------------------flexdata is empty")
-%     else
-%         this.flexData = flexData;
-%     end
-% 
-%     % --- end step
-%     this.periodTic.tic();
-%     if this.wait_in_step
-%         this.period_realTic = tic;
-%     end
-% 
-%     this.log(sprintf(...
-%         '%d. T=%.3f[s]. EmgSize %d. encodersSize %d. glovesize %d',...
-%         this.c, this.episodeTic.toc(this.c),...
-%         size(emg, 1), size(motorData, 1), size(flexData, 1)))
-% 
-%     %% Update prosthesis states
-%     this.State = this.calculateState(emg, motorData);
-%     observation = this.State;
-% 
-%     %% Reward
-%     this.flexConverted = this.flexJoined_scaler(reduceFlexDimension(this.flexData));
-%     this.adjustEnc = this.flexJoined_scaler(encoder2Flex(this.motorData));
-% 
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %if this.rf_modify_actions
-%         % action is not clipped
-%     %    reward = this.reward_function(this, action, []);
-%     %end
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-% 
-%     %% logs
-%     this.emgLog{this.c} = emg;
-%     this.encoderAdjustedLog{this.c} = this.adjustEnc;
-%     this.rewardLog(this.c) = reward;
-%     this.rewardIndividualLog{this.c} = rewardVector; % save individual rewards
-%     this.flexConvertedLog{this.c} = this.flexConverted;
-%     %%%%%%%%%%%%%%%%%%%------------------------------------------%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%------------------------------------------%%%%%%%%%%%%%%
-%     % ---- Guardado de métricas por step ----
-%     this.meanDistLog(this.c) = this.meanDistStep;
-%     this.mseLog(this.c) = this.mseStep;
-%     this.successLog(this.c) = this.successStep;
-%     %%%%%%%%%%%%%%%%%%%------------------------------------------%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%------------------------------------------%%%%%%%%%%%%%%
-% 
-%     % disp('encoderAdjustedLog')
-%     % disp(this.adjustEnc)
-%     % disp('reward')
-%     % disp(reward)
-%     % disp('rewardVector')
-%     % disp(rewardVector)
-%     % disp('flexConvertedLog')
-%     % disp(this.flexConverted)
-% 
-%     %% Check terminal condition
-%     isDone = this.checkEndEpisode(); % || finishEpisode
-% 
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-%     % ---- Si el episodio terminó, calcular métricas agregadas ----
-%     % ---- Si el episodio terminó, calcular métricas agregadas ----
-%     if isDone
-%         % incrementar contador de episodios para métricas
-%         this.episodeCount = this.episodeCount + 1;
-% 
-%         % promedios por episodio usando los steps realmente ejecutados (1:this.c)
-%         this.meanDistEpisode(this.episodeCount) = mean(this.meanDistLog(1:this.c), 'omitnan');
-%         this.successRateEpisode(this.episodeCount) = mean(this.successLog(1:this.c), 'omitnan');
-%         this.mseEpisode(this.episodeCount) = mean(this.mseLog(1:this.c), 'omitnan');
-%     end
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-%     %%%%%%%%%%%%%%%%%%%%%%%%----------------------%%%%%%%%%%%%%%%%%%%%%%%%%
-% 
-% 
-%     if isDone && this.flagSaveTraining
-%         this.saveEpisode();
-%     end
-%     % (optional) use notifyEnvUpdated to signal that the
-%     % environment has been updated (e.g. to update visualization)
-%     notifyEnvUpdated(this);
-% 
-%     loggedSignals = []; % not used
-%     drawnow
-% end

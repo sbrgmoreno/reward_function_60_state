@@ -82,7 +82,7 @@ end
 %  reward function and action space must correspond to the experiment.
 %% ================================================================
 
-params.executionMode = "batch_evaluation";
+params.executionMode = "training";
 
 validModes = ["training", "evaluation", "batch_evaluation"];
 
@@ -129,7 +129,7 @@ switch params.executionMode
         % Preserve the behavior of the current training configuration.
         % true  -> simulated prosthesis
         % false -> hardware/real-time prosthesis path
-        params.simMotors = false;
+        params.simMotors = true;%false;
 
         params.connect_glove = false;
 
@@ -184,12 +184,12 @@ end
 %% Training options
 if params.run_training
     params.RLtrainingOptions = rlTrainingOptions( ...
-        "MaxEpisodes", 5000, ...
+        "MaxEpisodes", 1000, ...
         "MaxStepsPerEpisode", params.maxNumberStepsInEpisodes, ...
         "StopTrainingCriteria", "AverageReward", ...
         "StopTrainingValue", 600, ...
         "SaveAgentCriteria", "EpisodeFrequency", ...
-        "SaveAgentValue", 500, ...
+        "SaveAgentValue", 100, ...
         "Plots", "training-progress");
 else
     params.RLtrainingOptions = [];
@@ -212,7 +212,7 @@ if ~params.newTraining
     params.agentFile = ...
         "C:\trainedAgentsProtesisNew\00_oldy\_\26-06-25 19 4 53_State_56_20000\Agent20000.mat";
 
-    params.agent_id = "resume_v263_5500_to_10000";
+    params.agent_id = "State60_R265_full81_1000ep_instrumented";
 end
 
 %% Dataset or real devices
@@ -264,7 +264,7 @@ params.numEMGFeatures = 40;
 
 % Current experiment:
 % State52 = 40 EMG + 4 q + 4 err + 4 dq
-params.stateLength = 52;   %diferentes numeros para la entrada en el estado
+params.stateLength = 60;   %diferentes numeros para la entrada en el estado
 
 params.encodersLimits = [-2000 30000];
 params.EMGFeaturesLimits = [-inf inf];
